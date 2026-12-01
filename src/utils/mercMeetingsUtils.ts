@@ -114,7 +114,7 @@ export function isMercMeetingUnit(unit?: string): boolean {
     .toLowerCase()
     .replace(/\s+/g, '');
   if (!u) return false;
-  return u === 'cku' || u === 'warp(udhana)' || (u.includes('warp') && u.includes('udhana'));
+  return u === 'cku' || u.includes('emb') || u === 'warp(udhana)' || (u.includes('warp') && u.includes('udhana'));
 }
 
 export function formatMercTimestampNow(d: Date = new Date()): string {

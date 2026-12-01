@@ -576,5 +576,6 @@ export const fmsColumnMapping: ColumnMapItem[] = [
   { sheetCol: "AP", colIndex1Based: 42, arrayIndex0Based: 41, name: "Whatspp Link", category: "header-merge", description: "HYPERLINK to send WhatsApp dispatch text for all items", example: "Sent Messages" },
   { sheetCol: "AQ", colIndex1Based: 43, arrayIndex0Based: 42, name: "Delivery Email", category: "header-merge", description: "Target dispatch email address", example: "purchase@client.com" },
   { sheetCol: "AR", colIndex1Based: 44, arrayIndex0Based: 43, name: "Delivery Email Link", category: "header-merge", description: "Mailto link with item details", example: "Send Email" },
-  { sheetCol: "AS", colIndex1Based: 45, arrayIndex0Based: 44, name: "Email Status Column", category: "header-merge", description: "Automated mail dispatch status", example: "Sent / Pending" }
+  { sheetCol: "AS", colIndex1Based: 45, arrayIndex0Based: 44, name: "Email Status Column", category: "header-merge", description: "Automated mail dispatch status", example: "Sent / Pending" },
+  { sheetCol: "AT", colIndex1Based: 46, arrayIndex0Based: 45, name: "Closed Order Timestamp", category: "item-row", description: "Timestamp recorded when order/item is marked Closed", example: "12/01/2026 14:30:00" }
 ];

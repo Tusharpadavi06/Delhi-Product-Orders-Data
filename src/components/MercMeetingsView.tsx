@@ -399,7 +399,7 @@ export const MercMeetingsView: React.FC<MercMeetingsViewProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'Open' | 'Closed' | 'ALL'>('Open');
-  const [unitFilter, setUnitFilter] = useState<'ALL' | 'CKU' | 'WARP'>('ALL');
+  const [unitFilter, setUnitFilter] = useState<'ALL' | 'CKU' | 'EMB' | 'WARP'>('ALL');
   const [sourceFilter, setSourceFilter] = useState<'ALL' | 'automation' | 'manual' | 'thursday_sheet'>('ALL');
   const [monthFilter, setMonthFilter] = useState<string>('ALL');
   const [yearFilter, setYearFilter] = useState<string>('ALL');
@@ -533,6 +533,7 @@ export const MercMeetingsView: React.FC<MercMeetingsViewProps> = ({
       if (unitFilter !== 'ALL') {
         const uNorm = r.unit.trim().toLowerCase().replace(/\s+/g, '');
         if (unitFilter === 'CKU' && uNorm !== 'cku') return false;
+        if (unitFilter === 'EMB' && !uNorm.includes('emb')) return false;
         if (unitFilter === 'WARP' && !(uNorm.includes('warp') && uNorm.includes('udhana'))) return false;
       }
 
@@ -985,19 +986,20 @@ export const MercMeetingsView: React.FC<MercMeetingsViewProps> = ({
             </button>
           </div>
 
-          {/* Unit Filter (CKU & WARP(UDHANA)) */}
+          {/* Unit Filter (CKU, EMB & WARP(UDHANA)) */}
           <div className="flex items-center bg-white border border-slate-300 rounded-md px-2 py-1 gap-1 shadow-2xs shrink-0">
             <span className="text-[11px] font-semibold text-slate-600">Unit:</span>
             <select
               value={unitFilter}
               onChange={(e) => {
-                setUnitFilter(e.target.value as 'ALL' | 'CKU' | 'WARP');
+                setUnitFilter(e.target.value as 'ALL' | 'CKU' | 'EMB' | 'WARP');
                 setPage(1);
               }}
               className="text-xs font-semibold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
             >
-              <option value="ALL">CKU + Warp(Udhana)</option>
+              <option value="ALL">CKU + EMB + Warp(Udhana)</option>
               <option value="CKU">CKU Only</option>
+              <option value="EMB">EMB Only</option>
               <option value="WARP">WARP(UDHANA) Only</option>
             </select>
           </div>
@@ -1948,6 +1950,7 @@ export const MercMeetingsView: React.FC<MercMeetingsViewProps> = ({
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
                   >
                     <option value="CKU">CKU</option>
+                    <option value="EMB">EMB</option>
                     <option value="WARP(UDHANA)">WARP(UDHANA)</option>
                     <option value="__OTHER__">Other Unit...</option>
                   </select>

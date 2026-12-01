@@ -12,6 +12,7 @@ export interface OrderItem {
   dispatchQty?: number;  // Col Y (25) - Manual user entry / Sheet Col Y
   balanceQty?: number;   // Col Z (26) - K - Y
   statusAN?: 'Open' | 'In-Progress' | 'Closed'; // Col AN (40) - Status Dropdown
+  closedTimestamp?: string; // Col AT (46) - Timestamp when closed
   isDuplicate?: boolean;
   duplicateCount?: number;
   duplicateGroupIndex?: number;
@@ -48,6 +49,7 @@ export interface ProductOrderRow {
   orderNo?: string;           // Col 27: Order No (O.N Generate) / Col X (24)
   orderNoTimestamp?: string;  // Col 28: Timestamp ( O.N Generate )
   statusAN?: 'Open' | 'In-Progress' | 'Closed'; // Col AN (40)
+  closedTimestamp?: string;   // Col AT (46)
   dispatchQty?: number;       // Col Y (25)
   balanceQty?: number;        // Col Z (26)
   // Operational columns AA to AS persisted per row from Google Sheet
@@ -90,6 +92,7 @@ export interface GroupedOrder {
   orderNo: string;
   orderNoTimestamp?: string;
   statusAN?: 'Open' | 'In-Progress' | 'Closed';
+  closedTimestamp?: string;
   colAA?: string;
   colAB?: string;
   colAC?: string;

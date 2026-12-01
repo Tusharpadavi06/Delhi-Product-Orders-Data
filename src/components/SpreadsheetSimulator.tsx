@@ -329,6 +329,7 @@ function healAndDeduplicateMasterRows(rows: ProductOrderRow[]): ProductOrderRow[
         orderNoTimestamp: r.orderNoTimestamp || closedMatch.orderNoTimestamp || '',
         statusAN: 'Closed' as const,
         sheetSource: 'closed' as const,
+        closedTimestamp: closedMatch.closedTimestamp || formatMercTimestampNow(),
         dispatchQty: r.dispatchQty || closedMatch.dispatchQty || 0,
         balanceQty: Number(((r.qty || 0) - (r.dispatchQty || closedMatch.dispatchQty || 0)).toFixed(4))
       };
@@ -517,7 +518,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
     // Default: Show core 26 columns + operational columns AA, AB, AE, AF, AG, AH, AI, AJ, AK, AL, AM, AN, AO, AP
     const initial: Record<string, boolean> = {};
     fmsColumnMapping.forEach(col => {
-      const isExtra = ['AC', 'AD', 'AQ', 'AR', 'AS'].includes(col.sheetCol);
+      const isExtra = ['AC', 'AD', 'AR', 'AS'].includes(col.sheetCol);
       initial[col.sheetCol] = !isExtra;
     });
     return initial;
@@ -1249,7 +1250,8 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
           nextRow = {
             ...row,
             statusAN: newStatus,
-            sheetSource: newStatus === 'Closed' ? ('closed' as const) : ('product_order' as const)
+            sheetSource: newStatus === 'Closed' ? ('closed' as const) : ('product_order' as const),
+            closedTimestamp: newStatus === 'Closed' ? formatMercTimestampNow() : (newStatus === 'Open' || newStatus === 'In-Progress' ? '' : row.closedTimestamp)
           };
           directlyChangedRows.push(nextRow);
         }
@@ -1316,7 +1318,8 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
           const nextRow = {
             ...row,
             statusAN: newStatus,
-            sheetSource: newStatus === 'Closed' ? ('closed' as const) : ('product_order' as const)
+            sheetSource: newStatus === 'Closed' ? ('closed' as const) : ('product_order' as const),
+            closedTimestamp: newStatus === 'Closed' ? formatMercTimestampNow() : ''
           };
           directlyChangedRows.push(nextRow);
           return nextRow;
@@ -4612,6 +4615,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
       case 'AQ': return (order.customerEmail || '—').trim();
       case 'AR': return 'Email';
       case 'AS': return 'Sent';
+      case 'AT': return (item.closedTimestamp || order.closedTimestamp || '—').trim();
       default: return '—';
     }
   };
@@ -6938,6 +6942,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
 
                 {fmsColumnMapping.map(col => {
                   if (!visibleCols[col.sheetCol]) return null;
+                  if (col.sheetCol === 'AT' && activeSheetTab !== 'closed') return null;
                   const isFiltered = colFilters[col.sheetCol] && colFilters[col.sheetCol].length > 0;
                   const isSorted = sortConfig && sortConfig.column === col.sheetCol;
 
@@ -7024,6 +7029,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
 
                 {fmsColumnMapping.map(col => {
                   if (!visibleCols[col.sheetCol]) return null;
+                  if (col.sheetCol === 'AT' && activeSheetTab !== 'closed') return null;
                   const isFiltered = colFilters[col.sheetCol] && colFilters[col.sheetCol].length > 0;
 
                   // Rich fill color for specific functional groups
@@ -7147,7 +7153,8 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
                     colALRemarks,
                     onUpdateColAL: handleUpdateColAL,
                     selectedAutoItemIds,
-                    onToggleSelectAutoItems: handleToggleSelectAutoItems
+                    onToggleSelectAutoItems: handleToggleSelectAutoItems,
+                    activeSheetTab
                   },
                   startRowNumber,
                   autoFitColumns
@@ -8727,6 +8734,7 @@ function renderSpreadsheetRows(
     onUpdateColAL: (orderKey: string, val: string) => void;
     selectedAutoItemIds: Set<string>;
     onToggleSelectAutoItems: (itemIds: string[]) => void;
+    activeSheetTab: 'product_order' | 'automation' | 'closed' | 'tna' | 'merc_meetings';
   },
   startRowIndex: number = 2,
   autoFitColumns: boolean = true
@@ -9459,7 +9467,7 @@ function renderSpreadsheetRows(
                 </td>
               )}
 
-              {/* COLUMNS AQ TO AS IF VISIBLE */}
+              {/* COLUMNS AQ TO AT IF VISIBLE */}
               {visibleCols['AQ'] && (
                 <td rowSpan={rowSpan} className={`px-1.5 py-0.5 border-r border-slate-300 text-slate-600 align-middle text-[10px] leading-tight ${cellBottomBorder}`}>
                   {order.customerEmail || '—'}
@@ -9473,6 +9481,11 @@ function renderSpreadsheetRows(
               {visibleCols['AS'] && (
                 <td rowSpan={rowSpan} className={`px-1.5 py-0.5 border-r border-slate-300 text-emerald-700 align-middle text-center text-[10px] leading-tight ${cellBottomBorder}`}>
                   Sent
+                </td>
+              )}
+              {visibleCols['AT'] && handlers.activeSheetTab === 'closed' && (
+                <td rowSpan={rowSpan} className={`px-1.5 py-0.5 border-r border-slate-300 text-slate-700 align-middle text-[10px] leading-tight font-mono ${cellBottomBorder}`}>
+                  {item.closedTimestamp || order.closedTimestamp || '—'}
                 </td>
               )}
             </>
