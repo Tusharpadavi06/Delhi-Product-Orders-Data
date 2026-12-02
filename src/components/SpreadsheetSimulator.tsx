@@ -390,6 +390,12 @@ function sanitizeProductOrderRow(row: ProductOrderRow): ProductOrderRow {
       ? rawHeadEmail
       : DEFAULT_BRANCH_HEAD_EMAIL;
 
+  let closedTs = (row.closedTimestamp || '').trim();
+  const isClosed = row.statusAN === 'Closed' || row.sheetSource === 'closed';
+  if (!isClosed) {
+    closedTs = '';
+  }
+
   return {
     ...row,
     referenceNo: cleanRef,
@@ -398,7 +404,8 @@ function sanitizeProductOrderRow(row: ProductOrderRow): ProductOrderRow {
     orderNo: cleanOrderNo,
     orderNoTimestamp: cleanOrderNoTs,
     branchHeadName: cleanHeadName,
-    branchHeadEmail: cleanHeadEmail
+    branchHeadEmail: cleanHeadEmail,
+    closedTimestamp: closedTs
   };
 }
 
@@ -1065,6 +1072,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
           orderNo: row.orderNo || '',
           orderNoTimestamp: row.orderNoTimestamp || '',
           statusAN: (row.statusAN as any) || 'Open',
+          closedTimestamp: row.closedTimestamp || '',
           sheetSource: row.sheetSource,
           colAA: row.colAA,
           colAB: row.colAB,
@@ -1124,6 +1132,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
         dispatchQty: row.dispatchQty ?? 0,
         balanceQty: row.balanceQty ?? (row.qty || 0),
         statusAN: (row.statusAN as any) || 'Open',
+        closedTimestamp: row.closedTimestamp || '',
         isDuplicate,
         duplicateCount: dupTotal,
         duplicateGroupIndex: dupSig ? sigSeenIndex[dupSig] : 1
@@ -2560,7 +2569,8 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
             delivery_date: it.deliveryDate || '',
             dispatch_qty: Number(it.dispatchQty) || 0,
             balance_qty: Number(it.balanceQty ?? it.qty) || 0,
-            status: it.statusAN || 'Open'
+            status: it.statusAN || 'Open',
+            closed_timestamp: it.closedTimestamp || ''
           })),
           total_qty: activeItems.reduce((s, it) => s + (Number(it.qty) || 0), 0),
           total_dispatch_qty: activeItems.reduce((s, it) => s + (Number(it.dispatchQty) || 0), 0),
@@ -2610,7 +2620,8 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
             delivery_date: it.deliveryDate || '',
             dispatch_qty: Number(it.dispatchQty) || 0,
             balance_qty: Number(it.balanceQty) || 0,
-            status: 'Closed'
+            status: 'Closed',
+            closed_timestamp: it.closedTimestamp || formatMercTimestampNow()
           })),
           total_qty: closedItems.reduce((s, it) => s + (Number(it.qty) || 0), 0),
           total_dispatch_qty: closedItems.reduce((s, it) => s + (Number(it.dispatchQty) || 0), 0),
@@ -2818,6 +2829,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
               orderNo: orderVal.order_no || '',
               orderNoTimestamp: orderVal.order_no_timestamp || '',
               statusAN: isClosedNode ? 'Closed' : ((it.status || orderVal.status || 'Open') as any),
+              closedTimestamp: it.closed_timestamp || orderVal.closed_timestamp || '',
               dispatchQty: dispNum,
               balanceQty: balNum,
               sheetSource: isClosedNode ? 'closed' : 'product_order'
