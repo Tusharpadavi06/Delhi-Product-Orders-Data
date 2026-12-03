@@ -4156,6 +4156,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
               orderNoTimestamp: resolvedOrderNoTs || closedMatch.orderNoTimestamp || '',
               statusAN: 'Closed',
               sheetSource: 'closed',
+              closedTimestamp: closedMatch.closedTimestamp || fRow.closedTimestamp || '',
               dispatchQty: finalDisp,
               balanceQty: Number(((fRow.qty || 0) - finalDisp).toFixed(4)),
               colAA: cloudOrdPatch.colAA ?? closedMatch.colAA ?? fRow.colAA,
@@ -4463,6 +4464,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
               orderNoTimestamp: closedMatch.orderNoTimestamp || row.orderNoTimestamp || '',
               statusAN: 'Closed' as const,
               sheetSource: 'closed' as const,
+              closedTimestamp: closedMatch.closedTimestamp || row.closedTimestamp || '',
               dispatchQty: closedMatch.dispatchQty || row.dispatchQty || 0,
               balanceQty: closedMatch.balanceQty ?? row.balanceQty ?? 0
             };
