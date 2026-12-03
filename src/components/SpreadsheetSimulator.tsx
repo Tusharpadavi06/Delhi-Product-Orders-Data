@@ -121,6 +121,7 @@ const LOCAL_STORAGE_STATUS_OVERRIDES = 'ginza_fms_status_overrides_v1';
 
 interface LocalStatusOverrideEntry {
   status_an: 'Open' | 'In-Progress' | 'Closed';
+  closed_timestamp?: string;
   updated_at: string;
 }
 
@@ -200,7 +201,7 @@ function readLocalStatusOverrides(): Record<string, LocalStatusOverrideEntry> {
       if (v && typeof v === 'object' && v.status_an && v.updated_at) {
         const ts = Date.parse(v.updated_at);
         if (!isNaN(ts) && ts >= cutoff) {
-          cleaned[k] = { status_an: v.status_an, updated_at: v.updated_at };
+          cleaned[k] = { status_an: v.status_an, closed_timestamp: v.closed_timestamp, updated_at: v.updated_at };
         }
       }
     });
@@ -221,8 +222,9 @@ function writeLocalStatusOverrides(
     rows.forEach(r => {
       const st: 'Open' | 'In-Progress' | 'Closed' =
         forceStatus || (r.statusAN === 'Closed' || r.sheetSource === 'closed' ? 'Closed' : (r.statusAN || 'Open'));
+      const closedTs = r.closedTimestamp || (st === 'Closed' ? formatMercTimestampNow() : '');
       const { fullKey, noDateKey, poNaNoDateKey } = buildStatusOverrideKeys(r);
-      const entry: LocalStatusOverrideEntry = { status_an: st, updated_at: nowIso };
+      const entry: LocalStatusOverrideEntry = { status_an: st, closed_timestamp: closedTs, updated_at: nowIso };
       current[fullKey] = entry;
       current[noDateKey] = entry;
       current[poNaNoDateKey] = entry;
@@ -279,11 +281,13 @@ function applyLocalStatusOverrides(rows: ProductOrderRow[]): ProductOrderRow[] {
     const hit = overrides[fullKey] || overrides[noDateKey] || overrides[poNaNoDateKey];
     if (!hit?.status_an) return r;
     const targetSheetSource: 'closed' | 'product_order' = hit.status_an === 'Closed' ? 'closed' : 'product_order';
-    if (r.statusAN === hit.status_an && r.sheetSource === targetSheetSource) return r;
+    const restoredTs = hit.status_an === 'Closed' ? (hit.closed_timestamp || r.closedTimestamp || formatMercTimestampNow()) : '';
+    if (r.statusAN === hit.status_an && r.sheetSource === targetSheetSource && r.closedTimestamp === restoredTs) return r;
     return {
       ...r,
       statusAN: hit.status_an,
-      sheetSource: targetSheetSource
+      sheetSource: targetSheetSource,
+      closedTimestamp: restoredTs
     };
   });
 }
