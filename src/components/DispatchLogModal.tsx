@@ -66,17 +66,21 @@ export const DispatchLogModal: React.FC<DispatchLogModalProps> = ({
   onDeleteEntry,
   onClearAll
 }) => {
-  const [dateIso, setDateIso] = useState<string>(() => getTodayIso());
-  const [qtyInput, setQtyInput] = useState<string>('');
-  const [remarkInput, setRemarkInput] = useState<string>('');
-  const [formError, setFormError] = useState<string | null>(null);
-
   const totalQty = Number(target.item.qty) || 0;
 
   // If row already had a dispatchQty entered directly before using the '+' ledger,
   // carry it forward safely so adding a 2nd part dispatch sums instead of overwriting.
   const hasLegacyUntrackedQty = entries.length === 0 && (Number(target.item.dispatchQty) || 0) > 0;
   const legacyQty = hasLegacyUntrackedQty ? Number(target.item.dispatchQty) || 0 : 0;
+  const initialTotalDispatched = entries.length > 0
+    ? entries.reduce((sum, e) => sum + (Number(e.qty) || 0), 0)
+    : legacyQty;
+  const initialBalance = Number((totalQty - initialTotalDispatched).toFixed(4));
+
+  const [dateIso, setDateIso] = useState<string>(() => getTodayIso());
+  const [qtyInput, setQtyInput] = useState<string>(() => (initialBalance > 0 ? String(initialBalance) : ''));
+  const [remarkInput, setRemarkInput] = useState<string>('');
+  const [formError, setFormError] = useState<string | null>(null);
 
   const ledgerRows = useMemo(() => {
     let runningDispatched = 0;

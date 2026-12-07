@@ -4,6 +4,8 @@ import { initialRawResponses, initialExistingDispatch, fmsColumnMapping, product
 import { ProductOrderView, isDateOrTimestampStr, DEFAULT_BRANCH_HEAD_NAME, DEFAULT_BRANCH_HEAD_EMAIL, MONTH_OPTIONS, parseOrderDateParts } from './ProductOrderView';
 import { TNAView, TnaDateFieldKey } from './TNAView';
 import { MercMeetingsView, MercRemarkFieldKey } from './MercMeetingsView';
+import { EnquiryDataView } from './EnquiryDataView';
+import { LOCAL_STORAGE_ENQUIRY_COUNT } from '../utils/enquiryUtils';
 import { DispatchLogModal, DispatchLogEntry, DispatchLogModalTarget } from './DispatchLogModal';
 import {
   TNA_SPREADSHEET_ID,
@@ -775,8 +777,16 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
     };
   });
 
-  // Active Sheet tab: 'product_order' | 'automation' | 'closed' | 'tna' | 'merc_meetings'
-  const [activeSheetTab, setActiveSheetTab] = useState<'product_order' | 'automation' | 'closed' | 'tna' | 'merc_meetings'>('product_order');
+  // Active Sheet tab: 'product_order' | 'automation' | 'closed' | 'tna' | 'merc_meetings' | 'enquiry_data'
+  const [activeSheetTab, setActiveSheetTab] = useState<'product_order' | 'automation' | 'closed' | 'tna' | 'merc_meetings' | 'enquiry_data'>('product_order');
+  const [enquiryRowCount, setEnquiryRowCount] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_STORAGE_ENQUIRY_COUNT);
+      return saved ? Number(saved) || 0 : 0;
+    } catch {
+      return 0;
+    }
+  });
 
   // Centralized TNA manual records (/tna_records in Firebase + localStorage cache — strips empty/blank entries to keep memory & localStorage tiny)
   const [tnaRecords, setTnaRecords] = useState<Record<string, TnaManualEntry>>(() => {
@@ -1656,6 +1666,25 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
 
   const handleOpenDispatchLogModal = (order: GroupedOrder, item: OrderItem) => {
     const historyKey = buildDispatchHistoryKey(order.orderKey, item);
+    setDispatchHistoryMap(prev => {
+      const existing = prev[historyKey] || [];
+      const legacyQty = Number(item.dispatchQty) || 0;
+      if (existing.length === 0 && legacyQty > 0) {
+        const legacyEntry: DispatchLogEntry = {
+          id: `disp_prev_${Date.now()}`,
+          date: 'Previous',
+          timestamp: 'Before Log',
+          qty: legacyQty,
+          remark: 'Previous dispatched qty',
+          createdAt: new Date().toISOString()
+        };
+        const nextList = [legacyEntry];
+        persistDispatchHistoryToFirebase(historyKey, nextList);
+        return { ...prev, [historyKey]: nextList };
+      }
+      return prev;
+    });
+
     setDispatchLogTarget({
       orderKey: order.orderKey,
       orderNo: order.orderNo || '',
@@ -6379,6 +6408,24 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
                 {openMercMeetingsCount.toLocaleString()}
               </span>
             </button>
+
+            {/* Tab 6: Enquiry Data (Isolated 2-Way Google Sheet: Enquiry Followup) */}
+            <button
+              onClick={() => setActiveSheetTab('enquiry_data')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-t-md transition-colors flex items-center gap-1.5 cursor-pointer ${
+                activeSheetTab === 'enquiry_data'
+                  ? 'bg-white text-violet-900 shadow-2xs border-t-2 border-x border-slate-300 border-t-violet-600 -mb-px'
+                  : 'bg-slate-300/75 text-slate-700 hover:bg-slate-300'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5 text-violet-600" />
+              <span>Enquiry Data</span>
+              {enquiryRowCount > 0 && (
+                <span className="ml-0.5 text-[10px] px-1.5 py-0 rounded-full bg-violet-100 text-violet-800 font-mono font-bold">
+                  {enquiryRowCount.toLocaleString()}
+                </span>
+              )}
+            </button>
           </div>
 
           <div className="text-[10px] text-slate-600 flex items-center gap-1.5 pb-1">
@@ -6938,6 +6985,13 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
             thursdayDuplicateSkippedCount={mercMeetingData.thursdayDuplicateSkippedCount}
             thursdaySheetNeedsAccess={thursdaySheetNeedsAccess}
             isFullWidth={isFullWidth}
+          />
+        ) : activeSheetTab === 'enquiry_data' ? (
+          <EnquiryDataView
+            isFullWidth={isFullWidth}
+            firebaseUrl={normalizeFirebaseDbUrl(firebaseUrl || DEFAULT_FIREBASE_RTDB_URL)}
+            firebaseSecret={(firebaseSecret || DEFAULT_FIREBASE_SECRET).trim()}
+            onRowCountChange={setEnquiryRowCount}
           />
         ) : (
           <div className={`overflow-x-auto overflow-y-auto ${isFullWidth ? 'h-[calc(100vh-215px)] min-h-[360px]' : 'h-[580px] max-h-[72vh]'} select-text relative fms-sheet-scroll border border-slate-300 rounded-lg shadow-inner bg-white`}>
@@ -8752,7 +8806,7 @@ function renderSpreadsheetRows(
     onUpdateColAL: (orderKey: string, val: string) => void;
     selectedAutoItemIds: Set<string>;
     onToggleSelectAutoItems: (itemIds: string[]) => void;
-    activeSheetTab: 'product_order' | 'automation' | 'closed' | 'tna' | 'merc_meetings';
+    activeSheetTab: 'product_order' | 'automation' | 'closed' | 'tna' | 'merc_meetings' | 'enquiry_data';
   },
   startRowIndex: number = 2,
   autoFitColumns: boolean = true
