@@ -8,7 +8,9 @@ import {
   Save,
   ChevronLeft,
   ChevronRight,
-  ExternalLink
+  ExternalLink,
+  ArrowUpDown,
+  RotateCcw
 } from 'lucide-react';
 import {
   DEFAULT_ENQUIRY_WEBAPP_URL,
@@ -23,7 +25,9 @@ import {
   colIndexToLetter,
   isEnquiryColEditable,
   isEnquiryDateCol,
+  isEnquiryFromSep2026Onwards,
   normalizeEnquiryStatus,
+  parseEnquiryTimestampMs,
   toEnquiryHtmlDateValue
 } from '../utils/enquiryUtils';
 
@@ -62,7 +66,8 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
       if (raw) {
         const parsed = JSON.parse(raw) as EnquirySheetPayload;
         if (parsed && Array.isArray(parsed.headerRow1) && Array.isArray(parsed.rows)) {
-          return { ...parsed, source: 'cache' };
+          const sep2026Cached = parsed.rows.filter(r => isEnquiryFromSep2026Onwards(r.cells?.[1] || ''));
+          return { ...parsed, rows: sep2026Cached, source: 'cache' };
         }
       }
     } catch {}
@@ -91,9 +96,11 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
   const pendingUpdatesRef = useRef<Record<string, PendingCellUpdate>>({});
   pendingUpdatesRef.current = pendingUpdates;
 
-  // Filters & Pagination
+  // Filters, Sorting & Pagination
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'OPEN' | 'CLOSED' | 'BLANK'>('ALL');
+  const [colFilters, setColFilters] = useState<Record<number, string>>({}); // C(2), D(3), E(4), G(6)
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest'); // Default: New to Old
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
 
@@ -152,10 +159,13 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
         const headerRow2 = padRow(row2Obj?.cells);
         const headerRow3 = padRow(row3Obj?.cells);
 
-        const rows: EnquirySheetRow[] = dataIncomingRows.map(r => ({
-          rowIndex: r.rowIndex,
-          cells: padRow(r.cells)
-        }));
+        // Keep only records from Sep 2026 onwards (preserving exact Google Sheet rowIndex for edits)
+        const rows: EnquirySheetRow[] = dataIncomingRows
+          .map(r => ({
+            rowIndex: r.rowIndex,
+            cells: padRow(r.cells)
+          }))
+          .filter(r => isEnquiryFromSep2026Onwards(r.cells[1] || ''));
 
         const dropdowns: Record<number, string[]> = {};
         if (json.dropdowns && typeof json.dropdowns === 'object') {
@@ -378,10 +388,43 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
     return { open, closed, blank };
   }, [sheetData.rows]);
 
-  // Filtered & Paginated rows
+  // Distinct filter options for Columns C (2), D (3), E (4), G (6)
+  const FILTERABLE_COL_INDICES = useMemo(() => new Set<number>([2, 3, 4, 6]), []);
+
+  const colFilterOptions = useMemo(() => {
+    const map: Record<number, Array<{ value: string; count: number }>> = {};
+    [2, 3, 4, 6].forEach(colIdx => {
+      const counts = new Map<string, number>();
+      sheetData.rows.forEach(r => {
+        const val = String(r.cells[colIdx] || '').trim();
+        if (!val) return;
+        counts.set(val, (counts.get(val) || 0) + 1);
+      });
+      map[colIdx] = Array.from(counts.entries())
+        .sort((a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base' }))
+        .map(([value, count]) => ({ value, count }));
+    });
+    return map;
+  }, [sheetData.rows]);
+
+  const hasActiveFilters = useMemo(() => {
+    if (searchTerm.trim() !== '' || statusFilter !== 'ALL') return true;
+    return Object.values(colFilters).some(v => String(v || '').trim() !== '');
+  }, [searchTerm, statusFilter, colFilters]);
+
+  const handleResetFilters = () => {
+    setSearchTerm('');
+    setStatusFilter('ALL');
+    setColFilters({});
+    setPage(1);
+  };
+
+  // Filtered & Sorted rows (Sep 2026+ only, Default: New to Old)
   const filteredRows = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return sheetData.rows.filter(row => {
+    const activeColFilters = Object.entries(colFilters).filter(([, val]) => String(val || '').trim() !== '');
+
+    const matched = sheetData.rows.filter(row => {
       if (statusFilter !== 'ALL') {
         const st = normalizeEnquiryStatus(row.cells[ENQUIRY_STATUS_COL_INDEX_0] || '');
         if (statusFilter === 'OPEN' && st !== 'OPEN') return false;
@@ -389,11 +432,28 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
         if (statusFilter === 'BLANK' && st !== '') return false;
       }
 
+      for (const [colIdxStr, filterVal] of activeColFilters) {
+        const cIdx = Number(colIdxStr);
+        const cellVal = String(row.cells[cIdx] || '').trim();
+        if (cellVal.toLowerCase() !== filterVal.trim().toLowerCase()) {
+          return false;
+        }
+      }
+
       if (!q) return true;
       if (String(row.rowIndex).includes(q)) return true;
       return row.cells.some(c => String(c || '').toLowerCase().includes(q));
     });
-  }, [sheetData.rows, searchTerm, statusFilter]);
+
+    return [...matched].sort((a, b) => {
+      const tsA = parseEnquiryTimestampMs(a.cells[1] || '') ?? 0;
+      const tsB = parseEnquiryTimestampMs(b.cells[1] || '') ?? 0;
+      if (tsA !== tsB) {
+        return sortOrder === 'newest' ? tsB - tsA : tsA - tsB;
+      }
+      return sortOrder === 'newest' ? b.rowIndex - a.rowIndex : a.rowIndex - b.rowIndex;
+    });
+  }, [sheetData.rows, searchTerm, statusFilter, colFilters, sortOrder]);
 
   const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(filteredRows.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -407,10 +467,10 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
 
   return (
     <div className="space-y-2 p-2.5 bg-white">
-      {/* CLEAN MINIMAL TOOLBAR (Search + Status Filter + Pending Save only) */}
+      {/* CLEAN MINIMAL TOOLBAR (Search + Status Filter + Sort + Reset) */}
       <div className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2 select-none">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-56 sm:w-72">
+          <div className="relative w-56 sm:w-64">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -452,6 +512,33 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
               <option value="BLANK">Blank ({statusCounts.blank.toLocaleString()})</option>
             </select>
           </div>
+
+          <div className="flex items-center gap-1 bg-white px-2 py-1 rounded-md border border-slate-300">
+            <ArrowUpDown className="w-3 h-3 text-violet-600 shrink-0" />
+            <span className="text-[11px] font-bold text-slate-600">Order:</span>
+            <select
+              value={sortOrder}
+              onChange={(e) => {
+                setSortOrder(e.target.value as 'newest' | 'oldest');
+                setPage(1);
+              }}
+              className="text-xs font-semibold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
+            >
+              <option value="newest">New to Old</option>
+              <option value="oldest">Old to New</option>
+            </select>
+          </div>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 rounded-md cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Reset</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -529,6 +616,10 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
                   ? 'bg-violet-50 text-violet-950'
                   : 'bg-slate-100 text-slate-800';
 
+                const isFilterableHere = FILTERABLE_COL_INDICES.has(col.colIdx) && (!hasSubHeaderRow || !col.hasBothDistinct);
+                const activeFilterVal = colFilters[col.colIdx] || '';
+                const filterOpts = colFilterOptions[col.colIdx] || [];
+
                 return (
                   <th
                     key={`h2-${col.colIdx}`}
@@ -539,16 +630,41 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
                         ? '120px'
                         : isHO || isQS
                         ? '150px'
+                        : FILTERABLE_COL_INDICES.has(col.colIdx)
+                        ? '145px'
                         : col.colIdx === 5
                         ? '210px'
                         : '115px'
                     }}
                   >
-                    <div className="flex flex-col items-center justify-center gap-0.5">
+                    <div className="flex flex-col items-center justify-center gap-1">
                       <span className="text-[9.5px] font-mono font-bold text-slate-500">
                         {col.letter}
                       </span>
                       <span>{col.primaryLabel}</span>
+                      {isFilterableHere && (
+                        <select
+                          value={activeFilterVal}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setColFilters(prev => ({ ...prev, [col.colIdx]: val }));
+                            setPage(1);
+                          }}
+                          className={`mt-0.5 w-full max-w-[140px] px-1 py-0.5 text-[10px] font-semibold rounded border focus:outline-none focus:ring-1 focus:ring-violet-500 cursor-pointer ${
+                            activeFilterVal
+                              ? 'bg-violet-100 border-violet-500 text-violet-950'
+                              : 'bg-white border-slate-300 text-slate-700'
+                          }`}
+                          title={`Filter by ${col.primaryLabel}`}
+                        >
+                          <option value="">All ({filterOpts.length})</option>
+                          {filterOpts.map(opt => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.value} ({opt.count})
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
                   </th>
                 );
@@ -561,6 +677,9 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
                 {columnMeta.map((col) => {
                   if (!col.hasBothDistinct) return null;
                   const isHO = col.colIdx >= 7 && col.colIdx <= 14;
+                  const isFilterableHere = FILTERABLE_COL_INDICES.has(col.colIdx);
+                  const activeFilterVal = colFilters[col.colIdx] || '';
+                  const filterOpts = colFilterOptions[col.colIdx] || [];
                   return (
                     <th
                       key={`h3-${col.colIdx}`}
@@ -570,7 +689,32 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
                           : 'bg-slate-200/75 text-slate-700'
                       }`}
                     >
-                      {col.secondaryLabel}
+                      <div className="flex flex-col items-center justify-center gap-1">
+                        <span>{col.secondaryLabel}</span>
+                        {isFilterableHere && (
+                          <select
+                            value={activeFilterVal}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setColFilters(prev => ({ ...prev, [col.colIdx]: val }));
+                              setPage(1);
+                            }}
+                            className={`w-full max-w-[140px] px-1 py-0.5 text-[10px] font-semibold rounded border focus:outline-none focus:ring-1 focus:ring-violet-500 cursor-pointer ${
+                              activeFilterVal
+                                ? 'bg-violet-100 border-violet-500 text-violet-950'
+                                : 'bg-white border-slate-300 text-slate-700'
+                            }`}
+                            title={`Filter by ${col.secondaryLabel}`}
+                          >
+                            <option value="">All ({filterOpts.length})</option>
+                            {filterOpts.map(opt => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.value} ({opt.count})
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
                     </th>
                   );
                 })}

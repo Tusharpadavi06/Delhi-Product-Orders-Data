@@ -90,6 +90,84 @@ export function toEnquiryHtmlDateValue(rawVal: string): string {
   return '';
 }
 
+/** Cutoff timestamp: 1 Sep 2026 00:00:00 UTC (only show records from Sep 2026 onwards) */
+export const ENQUIRY_MIN_DATE_MS = Date.UTC(2026, 8, 1, 0, 0, 0);
+
+/**
+ * Parses Enquiry Followup Col B timestamps into UTC milliseconds for filtering & sorting.
+ * Handles formats like:
+ *  - "8-Sep-2026  13:16:24" / "10-Sep-2026  23:5:8"
+ *  - "11/27/2024" / "11/27/2024 14:30:05"
+ *  - "2026-09-08 13:16:24"
+ */
+export function parseEnquiryTimestampMs(rawVal: string): number | null {
+  const s = String(rawVal || '').trim();
+  if (!s) return null;
+
+  const parseTime = (rest: string): [number, number, number] => {
+    const tm = rest.match(/(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?(?:\s*(am|pm))?/i);
+    if (!tm) return [0, 0, 0];
+    let h = Number(tm[1]) || 0;
+    const min = Number(tm[2]) || 0;
+    const sec = Number(tm[3]) || 0;
+    const mer = (tm[4] || '').toLowerCase();
+    if (mer === 'pm' && h < 12) h += 12;
+    if (mer === 'am' && h === 12) h = 0;
+    return [h, min, sec];
+  };
+
+  // 1. DD-MMM-YYYY [time] (primary 2026 sheet format: "8-Sep-2026  13:16:24")
+  const dMonY = s.match(/^(\d{1,2})[\s\-\/]([a-zA-Z]+)[\s\-\/,]+(\d{2,4})(.*)$/);
+  if (dMonY) {
+    const d = Number(dMonY[1]);
+    const m = SHORT_MONTHS[dMonY[2].toLowerCase()];
+    let y = Number(dMonY[3]);
+    if (y < 100) y += 2000;
+    if (m && d >= 1 && d <= 31) {
+      const [h, min, sec] = parseTime(dMonY[4] || '');
+      return Date.UTC(y, m - 1, d, h, min, sec);
+    }
+  }
+
+  // 2. YYYY-MM-DD [time]
+  const iso = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(.*)$/);
+  if (iso) {
+    const y = Number(iso[1]);
+    const m = Number(iso[2]);
+    const d = Number(iso[3]);
+    if (y >= 1900 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const [h, min, sec] = parseTime(iso[4] || '');
+      return Date.UTC(y, m - 1, d, h, min, sec);
+    }
+  }
+
+  // 3. M/D/YYYY [time] (sheet's US locale) or D/M/YYYY when first part > 12
+  const slash = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})(.*)$/);
+  if (slash) {
+    const first = Number(slash[1]);
+    const second = Number(slash[2]);
+    let y = Number(slash[3]);
+    if (y < 100) y += 2000;
+    let m = first;
+    let d = second;
+    if (first > 12 && second <= 12) {
+      d = first;
+      m = second;
+    }
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const [h, min, sec] = parseTime(slash[4] || '');
+      return Date.UTC(y, m - 1, d, h, min, sec);
+    }
+  }
+
+  return null;
+}
+
+export function isEnquiryFromSep2026Onwards(timestampVal: string): boolean {
+  const ms = parseEnquiryTimestampMs(timestampVal);
+  return ms !== null && ms >= ENQUIRY_MIN_DATE_MS;
+}
+
 export const ENQUIRY_EDITABLE_COL_INDICES_0: ReadonlySet<number> = new Set([
   7, 8, 9, 10, 11, 12, 13, 14, // H - O
   15, // P (Inquiry Status: OPEN / CLOSED)
