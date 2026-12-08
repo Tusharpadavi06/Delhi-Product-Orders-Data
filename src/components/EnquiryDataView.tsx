@@ -14,7 +14,10 @@ import {
   Plus,
   Trash2,
   Clock,
-  MessageSquarePlus
+  MessageSquarePlus,
+  Columns,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import {
   DEFAULT_ENQUIRY_WEBAPP_URL,
@@ -59,6 +62,7 @@ interface PendingCellUpdate {
 }
 
 const DEFAULT_PAGE_SIZE = 100;
+const LOCAL_STORAGE_ENQUIRY_HIDDEN_COLS = 'ginza_fms_enquiry_hidden_cols_v1';
 
 const GROUP_HEADER_PALETTE = [
   'bg-slate-900 text-slate-100 border-slate-700',
@@ -119,6 +123,25 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest'); // Default: New to Old
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
+
+  // Column Hide/Show visibility state (persisted in localStorage)
+  const [hiddenCols, setHiddenCols] = useState<Record<number, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_STORAGE_ENQUIRY_HIDDEN_COLS);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  });
+  const [showColManager, setShowColManager] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_STORAGE_ENQUIRY_HIDDEN_COLS, JSON.stringify(hiddenCols));
+    } catch {}
+  }, [hiddenCols]);
 
   // Multi-update timestamped Remark History for Col O (14) & Col Q (16)
   const [remarkHistoryMap, setRemarkHistoryMap] = useState<Record<string, EnquiryRemarkEntry[]>>(() => {
@@ -486,7 +509,77 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
     });
   }, [sheetData.headerRow2, sheetData.headerRow3, colCount]);
 
-  const hasSubHeaderRow = useMemo(() => columnMeta.some(m => m.hasBothDistinct), [columnMeta]);
+  const visibleColumns = useMemo(() => {
+    const list = columnMeta.filter(c => !hiddenCols[c.colIdx]);
+    return list.length > 0 ? list : columnMeta;
+  }, [columnMeta, hiddenCols]);
+
+  const visibleColSet = useMemo(() => new Set(visibleColumns.map(c => c.colIdx)), [visibleColumns]);
+  const hiddenColCount = Math.max(0, columnMeta.length - visibleColumns.length);
+
+  const visibleHeaderGroups = useMemo(() => {
+    return headerGroups
+      .map((grp, grpIdx) => {
+        let visibleSpan = 0;
+        for (let c = grp.startCol; c < grp.startCol + grp.colSpan; c++) {
+          if (visibleColSet.has(c)) visibleSpan++;
+        }
+        return { ...grp, grpIdx, visibleSpan };
+      })
+      .filter(grp => grp.visibleSpan > 0);
+  }, [headerGroups, visibleColSet]);
+
+  const hasSubHeaderRow = useMemo(() => visibleColumns.some(m => m.hasBothDistinct), [visibleColumns]);
+
+  const toggleColumnVisibility = (colIdx: number) => {
+    setHiddenCols(prev => {
+      const isCurrentlyHidden = Boolean(prev[colIdx]);
+      if (!isCurrentlyHidden) {
+        const currentVisibleCount = columnMeta.filter(c => !prev[c.colIdx]).length;
+        if (currentVisibleCount <= 1) return prev;
+        return { ...prev, [colIdx]: true };
+      }
+      const next = { ...prev };
+      delete next[colIdx];
+      return next;
+    });
+  };
+
+  const toggleGroupVisibility = (startCol: number, colSpan: number) => {
+    const groupIndices: number[] = [];
+    for (let c = startCol; c < startCol + colSpan; c++) {
+      if (c < columnMeta.length) groupIndices.push(c);
+    }
+    if (groupIndices.length === 0) return;
+
+    setHiddenCols(prev => {
+      const allGroupHidden = groupIndices.every(c => Boolean(prev[c]));
+      const next = { ...prev };
+      if (allGroupHidden) {
+        groupIndices.forEach(c => {
+          delete next[c];
+        });
+        return next;
+      }
+      // Hide group columns while keeping at least 1 column visible overall
+      const remainingVisible = columnMeta.filter(c => !prev[c.colIdx] && !groupIndices.includes(c.colIdx)).length;
+      if (remainingVisible === 0) {
+        // Keep the first column in the group visible so table is never empty
+        groupIndices.slice(1).forEach(c => {
+          next[c] = true;
+        });
+      } else {
+        groupIndices.forEach(c => {
+          next[c] = true;
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleShowAllColumns = () => {
+    setHiddenCols({});
+  };
 
   // Status counts for filter dropdown
   const statusCounts = useMemo(() => {
@@ -656,6 +749,24 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          {columnMeta.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowColManager(true)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border cursor-pointer transition-colors ${
+                hiddenColCount > 0
+                  ? 'bg-violet-50 border-violet-300 text-violet-800 hover:bg-violet-100'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+              }`}
+              title="Select columns to hide or show"
+            >
+              <Columns className="w-3.5 h-3.5" />
+              <span>
+                Columns ({visibleColumns.length}/{columnMeta.length})
+              </span>
+            </button>
+          )}
+
           {pendingCount > 0 && (
             <button
               type="button"
@@ -703,12 +814,12 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
               >
                 Row
               </th>
-              {headerGroups.map((grp, idx) => (
+              {visibleHeaderGroups.map((grp) => (
                 <th
                   key={`grp-${grp.startCol}`}
-                  colSpan={grp.colSpan}
+                  colSpan={grp.visibleSpan}
                   className={`px-2 py-0.5 text-center border-r border-b whitespace-nowrap ${
-                    GROUP_HEADER_PALETTE[idx % GROUP_HEADER_PALETTE.length]
+                    GROUP_HEADER_PALETTE[grp.grpIdx % GROUP_HEADER_PALETTE.length]
                   }`}
                 >
                   {grp.label || '\u00A0'}
@@ -718,7 +829,7 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
 
             {/* ROW 2: Compact Primary Column Headings */}
             <tr className="text-[10px] font-bold leading-tight">
-              {columnMeta.map((col) => {
+              {visibleColumns.map((col) => {
                 const isHO = col.colIdx >= 7 && col.colIdx <= 14;
                 const isStatusCol = col.colIdx === ENQUIRY_STATUS_COL_INDEX_0;
                 const isQS = col.colIdx >= 16 && col.colIdx <= 18;
@@ -793,7 +904,7 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
             {/* ROW 3: Compact Secondary Sub-Headings (Fully Opaque so scrolling data never bleeds through) */}
             {hasSubHeaderRow && (
               <tr className="text-[9.5px] font-semibold leading-tight">
-                {columnMeta.map((col) => {
+                {visibleColumns.map((col) => {
                   if (!col.hasBothDistinct) return null;
                   const isHO = col.colIdx >= 7 && col.colIdx <= 14;
                   const isFilterableHere = FILTERABLE_COL_INDICES.has(col.colIdx);
@@ -847,7 +958,7 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
             {visibleRows.length === 0 ? (
               <tr>
                 <td
-                  colSpan={Math.max(colCount + 1, 2)}
+                  colSpan={Math.max(visibleColumns.length + 1, 2)}
                   className="py-12 text-center text-slate-400 text-xs"
                 >
                   {isLoading ? 'Loading Enquiry Followup data...' : 'No matching rows found.'}
@@ -860,7 +971,7 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
                     {row.rowIndex}
                   </td>
 
-                  {columnMeta.map((col) => {
+                  {visibleColumns.map((col) => {
                     const colIdx = col.colIdx;
                     const val = row.cells[colIdx] ?? '';
                     const editable = isEnquiryColEditable(colIdx);
@@ -1500,6 +1611,156 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
           </div>
         );
       })()}
+      {/* COLUMN HIDE / SHOW MANAGER MODAL */}
+      {showColManager && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setShowColManager(false)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Columns className="w-4 h-4 text-violet-300 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold leading-tight">Hide / Show Columns</h3>
+                  <p className="text-[11px] text-slate-300">
+                    Showing {visibleColumns.length} of {columnMeta.length} columns
+                    {hiddenColCount > 0 ? ` · ${hiddenColCount} hidden` : ''}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {hiddenColCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleShowAllColumns}
+                    className="px-2.5 py-1 text-[11px] font-bold bg-violet-600 hover:bg-violet-500 text-white rounded-md cursor-pointer transition-colors"
+                  >
+                    Show All
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowColManager(false)}
+                  className="p-1 text-slate-300 hover:text-white rounded cursor-pointer"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-4">
+              {headerGroups.map((grp, grpIdx) => {
+                const groupCols = columnMeta.filter(
+                  c => c.colIdx >= grp.startCol && c.colIdx < grp.startCol + grp.colSpan
+                );
+                if (groupCols.length === 0) return null;
+                const allHidden = groupCols.every(c => !visibleColSet.has(c.colIdx));
+                const groupVisibleCount = groupCols.filter(c => visibleColSet.has(c.colIdx)).length;
+
+                return (
+                  <div
+                    key={`col-mgr-grp-${grp.startCol}`}
+                    className="border border-slate-200 rounded-lg overflow-hidden"
+                  >
+                    <div
+                      className={`px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] font-bold ${
+                        GROUP_HEADER_PALETTE[grpIdx % GROUP_HEADER_PALETTE.length]
+                      }`}
+                    >
+                      <span className="truncate">
+                        {grp.label || `Section ${grpIdx + 1}`} ({groupVisibleCount}/{groupCols.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => toggleGroupVisibility(grp.startCol, grp.colSpan)}
+                        className="px-2 py-0.5 text-[10px] font-bold rounded bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0 transition-colors"
+                      >
+                        {allHidden ? 'Show Section' : 'Hide Section'}
+                      </button>
+                    </div>
+
+                    <div className="p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5 bg-slate-50/50">
+                      {groupCols.map((col) => {
+                        const isVisible = visibleColSet.has(col.colIdx);
+                        const isLastVisible = isVisible && visibleColumns.length <= 1;
+                        const labelText = col.primaryLabel.replace(/\s*\n\s*/g, ' ').trim();
+                        const subText = col.secondaryLabel.replace(/\s*\n\s*/g, ' ').trim();
+
+                        return (
+                          <button
+                            key={`col-toggle-${col.colIdx}`}
+                            type="button"
+                            disabled={isLastVisible}
+                            onClick={() => toggleColumnVisibility(col.colIdx)}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border text-left transition-colors ${
+                              isLastVisible
+                                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                                : isVisible
+                                ? 'bg-white border-emerald-300 text-slate-800 hover:bg-emerald-50/40 cursor-pointer'
+                                : 'bg-slate-100/80 border-slate-200 text-slate-400 hover:bg-slate-200/60 cursor-pointer'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded shrink-0 ${
+                                  isVisible
+                                    ? 'bg-slate-900 text-white'
+                                    : 'bg-slate-300 text-slate-600'
+                                }`}
+                              >
+                                {col.letter}
+                              </span>
+                              <div className="min-w-0">
+                                <div
+                                  className={`text-xs font-semibold truncate ${
+                                    isVisible ? 'text-slate-900' : 'line-through text-slate-500'
+                                  }`}
+                                  title={labelText}
+                                >
+                                  {labelText}
+                                </div>
+                                {subText && (
+                                  <div className="text-[10px] text-slate-500 truncate" title={subText}>
+                                    {subText}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {isVisible ? (
+                              <Eye className="w-4 h-4 text-emerald-600 shrink-0" />
+                            ) : (
+                              <EyeOff className="w-4 h-4 text-slate-400 shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                Click any column to hide or show it. Your layout is saved automatically.
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowColManager(false)}
+                className="px-3.5 py-1.5 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-md cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
