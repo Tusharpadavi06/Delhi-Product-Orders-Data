@@ -6,6 +6,7 @@ export const DEFAULT_ENQUIRY_WEBAPP_URL =
 export const LOCAL_STORAGE_ENQUIRY_WEBAPP_URL = 'ginza_fms_enquiry_webapp_url_v2';
 export const LOCAL_STORAGE_ENQUIRY_CACHE = 'ginza_fms_enquiry_cache_v2';
 export const LOCAL_STORAGE_ENQUIRY_COUNT = 'ginza_fms_enquiry_count_v1';
+export const LOCAL_STORAGE_ENQUIRY_HISTORY = 'ginza_fms_enquiry_remark_history_v1';
 
 /**
  * Editable columns in Enquiry Followup:
@@ -16,11 +17,106 @@ export const LOCAL_STORAGE_ENQUIRY_COUNT = 'ginza_fms_enquiry_count_v1';
 export const ENQUIRY_STATUS_COL_INDEX_0 = 15; // Col P (1-based Col 16, Inquiry Status)
 export const ENQUIRY_STATUS_OPTIONS = ['OPEN', 'CLOSED'] as const;
 
+/** Multi-update timestamped history card columns: O (14) & Q (16) */
+export const ENQUIRY_COL_O_INDEX_0 = 14; // Col O: Latest Customer Update
+export const ENQUIRY_COL_Q_INDEX_0 = 16; // Col Q: Next Action Required
+export const ENQUIRY_HISTORY_COL_INDICES_0: ReadonlySet<number> = new Set([
+  ENQUIRY_COL_O_INDEX_0,
+  ENQUIRY_COL_Q_INDEX_0
+]);
+
+export function isEnquiryHistoryCol(zeroBasedColIdx: number): boolean {
+  return ENQUIRY_HISTORY_COL_INDICES_0.has(zeroBasedColIdx);
+}
+
 /** Calendar date-picker columns: L (11), M (12), R (17) */
 export const ENQUIRY_DATE_COL_INDICES_0: ReadonlySet<number> = new Set([11, 12, 17]);
 
 export function isEnquiryDateCol(zeroBasedColIdx: number): boolean {
   return ENQUIRY_DATE_COL_INDICES_0.has(zeroBasedColIdx);
+}
+
+export interface EnquiryRemarkEntry {
+  id: string;
+  text: string;
+  timestamp: string; // e.g. "07/12/2026, 09:42:15 pm"
+  createdAt: string; // ISO string
+}
+
+export function formatEnquiryTimestampNow(d: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const day = pad(d.getDate());
+  const mon = pad(d.getMonth() + 1);
+  const yr = d.getFullYear();
+  let hrs = d.getHours();
+  const mins = pad(d.getMinutes());
+  const secs = pad(d.getSeconds());
+  const ampm = hrs >= 12 ? 'pm' : 'am';
+  hrs = hrs % 12;
+  if (hrs === 0) hrs = 12;
+  return `${day}/${mon}/${yr}, ${pad(hrs)}:${mins}:${secs} ${ampm}`;
+}
+
+/** Builds a Firebase-safe stable key for an Enquiry row + column (O or Q) */
+export function buildEnquiryHistoryKey(enquiryId: string, rowIndex: number, colIndex: number): string {
+  const cleanId = String(enquiryId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[.#$/[\]\s]+/g, '_')
+    .replace(/[^a-z0-9_-]/g, '');
+  const base = cleanId || `row_${rowIndex}`;
+  const colTag = colIndex === ENQUIRY_COL_O_INDEX_0 ? 'colO' : colIndex === ENQUIRY_COL_Q_INDEX_0 ? 'colQ' : `col${colIndex}`;
+  return `${base}__${colTag}`;
+}
+
+/** Formats all updates into a crisp hover/click card note for Google Sheets (cell.setNote) */
+export function formatEnquirySheetNote(entries: EnquiryRemarkEntry[], title?: string): string {
+  if (!entries || entries.length === 0) return '';
+  const heading = title
+    ? `${title} (${entries.length} update${entries.length > 1 ? 's' : ''})`
+    : `Update History (${entries.length} update${entries.length > 1 ? 's' : ''})`;
+  const divider = '──────────────────────────';
+  // Show newest first in Google Sheet card so latest update is immediately visible at top
+  const lines = [...entries]
+    .reverse()
+    .map((entry, idx) => {
+      const num = entries.length - idx;
+      const latestTag = idx === 0 ? ' [LATEST]' : '';
+      return `#${num} [${entry.timestamp}]${latestTag}\n${entry.text}`;
+    });
+  return `${heading}\n${divider}\n${lines.join('\n\n')}`;
+}
+
+/** Parses a Google Sheet Note Card back into EnquiryRemarkEntry[] (oldest -> newest) */
+export function parseEnquirySheetNote(noteText: string): EnquiryRemarkEntry[] {
+  const clean = String(noteText || '').trim();
+  if (!clean) return [];
+
+  const blocks = clean.split(/\n\s*\n/);
+  const parsed: Array<{ num: number; entry: EnquiryRemarkEntry }> = [];
+
+  blocks.forEach((blk, idx) => {
+    const trimmed = blk.trim();
+    if (!trimmed) return;
+    // Match "#2 [07/12/2026, 09:42:15 pm] [LATEST]\nSome remark"
+    const m = trimmed.match(/^#(\d+)\s+\[([^\]]+)\](?:\s+\[LATEST\])?\s*\n([\s\S]+)$/);
+    if (m) {
+      parsed.push({
+        num: Number(m[1]) || idx + 1,
+        entry: {
+          id: `sheet_note_${m[1]}_${idx}`,
+          timestamp: m[2].trim(),
+          text: m[3].trim(),
+          createdAt: ''
+        }
+      });
+    }
+  });
+
+  if (parsed.length === 0) return [];
+  // Sort ascending by #num (oldest -> newest)
+  parsed.sort((a, b) => a.num - b.num);
+  return parsed.map(p => p.entry);
 }
 
 const SHORT_MONTHS: Record<string, number> = {
@@ -45,7 +141,6 @@ export function toEnquiryHtmlDateValue(rawVal: string): string {
 
   const pad = (n: number) => String(n).padStart(2, '0');
 
-  // YYYY-MM-DD or YYYY/MM/DD
   const iso = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
   if (iso) {
     const y = Number(iso[1]);
@@ -56,7 +151,6 @@ export function toEnquiryHtmlDateValue(rawVal: string): string {
     }
   }
 
-  // DD-MMM-YYYY or DD MMM YYYY
   const dMonY = s.match(/^(\d{1,2})[\s\-\/]([a-zA-Z]+)[\s\-\/,]+(\d{2,4})/);
   if (dMonY) {
     const d = Number(dMonY[1]);
@@ -68,7 +162,6 @@ export function toEnquiryHtmlDateValue(rawVal: string): string {
     }
   }
 
-  // M/D/YYYY (sheet's US locale) or D/M/YYYY when first part > 12
   const parts = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
   if (parts) {
     const first = Number(parts[1]);
@@ -93,13 +186,7 @@ export function toEnquiryHtmlDateValue(rawVal: string): string {
 /** Cutoff timestamp: 1 Sep 2026 00:00:00 UTC (only show records from Sep 2026 onwards) */
 export const ENQUIRY_MIN_DATE_MS = Date.UTC(2026, 8, 1, 0, 0, 0);
 
-/**
- * Parses Enquiry Followup Col B timestamps into UTC milliseconds for filtering & sorting.
- * Handles formats like:
- *  - "8-Sep-2026  13:16:24" / "10-Sep-2026  23:5:8"
- *  - "11/27/2024" / "11/27/2024 14:30:05"
- *  - "2026-09-08 13:16:24"
- */
+/** Parses Enquiry Followup Col B timestamps into UTC milliseconds for filtering & sorting. */
 export function parseEnquiryTimestampMs(rawVal: string): number | null {
   const s = String(rawVal || '').trim();
   if (!s) return null;
@@ -116,7 +203,6 @@ export function parseEnquiryTimestampMs(rawVal: string): number | null {
     return [h, min, sec];
   };
 
-  // 1. DD-MMM-YYYY [time] (primary 2026 sheet format: "8-Sep-2026  13:16:24")
   const dMonY = s.match(/^(\d{1,2})[\s\-\/]([a-zA-Z]+)[\s\-\/,]+(\d{2,4})(.*)$/);
   if (dMonY) {
     const d = Number(dMonY[1]);
@@ -129,7 +215,6 @@ export function parseEnquiryTimestampMs(rawVal: string): number | null {
     }
   }
 
-  // 2. YYYY-MM-DD [time]
   const iso = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(.*)$/);
   if (iso) {
     const y = Number(iso[1]);
@@ -141,7 +226,6 @@ export function parseEnquiryTimestampMs(rawVal: string): number | null {
     }
   }
 
-  // 3. M/D/YYYY [time] (sheet's US locale) or D/M/YYYY when first part > 12
   const slash = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})(.*)$/);
   if (slash) {
     const first = Number(slash[1]);
@@ -246,14 +330,17 @@ export interface EnquirySheetPayload {
   rows: EnquirySheetRow[];
   /** Optional dropdown validation options keyed by 0-based column index */
   dropdowns: Record<number, string[]>;
+  /** Optional Google Sheet cell notes for O & Q keyed by `${rowIndex}:${colIndex}` */
+  notes?: Record<string, string>;
   sheetName: string;
   lastSyncedAt: string;
   source: 'webapp' | 'cache';
 }
 
 /**
- * Generates the dedicated Google Apps Script code for Enquiry Followup (with Rows 1-3 as headers
- * and Cols H-O, P Status, and Q-S allowed for 2-way editing).
+ * Generates the dedicated Google Apps Script code for Enquiry Followup:
+ * - Allows 2-way edits on Cols H-S (including Col P Inquiry Status = 16)
+ * - Saves & reads Google Sheet Cell Notes (floating hover Card) on Col O (15) & Col Q (17)
  */
 export function generateEnquiryAppsScriptCode(
   spreadsheetId: string = ENQUIRY_SPREADSHEET_ID,
@@ -268,6 +355,9 @@ var ALLOWED_EDIT_COLS = {
   16: true,
   17: true, 18: true, 19: true
 };
+
+// Columns that support Google Sheet Note Cards (O = 15, Q = 17)
+var NOTE_CARD_COLS = { 15: true, 17: true };
 
 function getTargetSheet_(requestedTab) {
   var ss = null;
@@ -326,6 +416,7 @@ function doGet(e) {
         sheetName: sheet.getName(),
         headers: [],
         rows: [],
+        notes: {},
         dropdowns: {},
         timestamp: new Date().toISOString()
       });
@@ -336,6 +427,20 @@ function doGet(e) {
       var clean = String(h || '').trim();
       return clean || ('Col ' + (idx + 1));
     });
+
+    // Read Google Sheet Note Cards for Column O (15) and Column Q (17)
+    var notes = {};
+    if (lastRow >= 4) {
+      var notesO = sheet.getRange(4, 15, lastRow - 3, 1).getNotes();
+      var notesQ = sheet.getRange(4, 17, lastRow - 3, 1).getNotes();
+      for (var nIdx = 0; nIdx < notesO.length; nIdx++) {
+        var rNum = nIdx + 4;
+        var nO = String(notesO[nIdx][0] || '').trim();
+        var nQ = String(notesQ[nIdx][0] || '').trim();
+        if (nO) notes[rNum + ':14'] = nO;
+        if (nQ) notes[rNum + ':16'] = nQ;
+      }
+    }
 
     var rows = [];
     for (var r = 1; r < allValues.length; r++) {
@@ -356,6 +461,7 @@ function doGet(e) {
       sheetName: sheet.getName(),
       headers: headers,
       rows: rows,
+      notes: notes,
       dropdowns: {},
       timestamp: new Date().toISOString()
     });
@@ -382,7 +488,19 @@ function doPost(e) {
       var col1 = Number(u.colIndex) + 1;
       if (!rowNum || rowNum < 4 || !ALLOWED_EDIT_COLS[col1]) continue;
 
-      sheet.getRange(rowNum, col1).setValue(u.value == null ? '' : String(u.value));
+      var range = sheet.getRange(rowNum, col1);
+      range.setValue(u.value == null ? '' : String(u.value));
+
+      // Attach/update floating History Card Note in Google Sheets for Col O (15) & Col Q (17)
+      if (NOTE_CARD_COLS[col1] && u.note !== undefined) {
+        var noteText = String(u.note || '').trim();
+        if (noteText) {
+          range.setNote(noteText);
+        } else {
+          range.clearNote();
+        }
+      }
+
       updatedCount++;
       touchedRows[rowNum] = true;
     }

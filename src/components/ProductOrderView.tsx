@@ -25,6 +25,7 @@ import {
   Search,
   ArrowUp,
   ArrowDown,
+  ArrowUpDown,
   EyeOff
 } from 'lucide-react';
 
@@ -220,6 +221,7 @@ export const ProductOrderView: React.FC<ProductOrderViewProps> = ({
   // Column Filter & Sort State for all 28 columns in Product Order Tab
   const [poColFilters, setPoColFilters] = useState<Record<string, string[]>>({});
   const [poSortConfig, setPoSortConfig] = useState<{ colId: string; direction: 'asc' | 'desc' } | null>(null);
+  const [poOrderDirection, setPoOrderDirection] = useState<'oldest' | 'newest'>('oldest');
   const [activePoFilterCol, setActivePoFilterCol] = useState<string | null>(null);
   const [poFilterSearch, setPoFilterSearch] = useState<string>('');
 
@@ -477,10 +479,21 @@ export const ProductOrderView: React.FC<ProductOrderViewProps> = ({
         if (valA > valB) return direction === 'asc' ? 1 : -1;
         return 0;
       });
+    } else if (poOrderDirection === 'newest') {
+      const indexMap = new Map<ProductOrderRow, number>();
+      list.forEach((row, idx) => indexMap.set(row, idx));
+      list.sort((a, b) => {
+        const pA = parseOrderDateParts(a.orderDate, a.timestamp);
+        const pB = parseOrderDateParts(b.orderDate, b.timestamp);
+        const msA = pA ? Date.UTC(pA.year, pA.month - 1, pA.day) : 0;
+        const msB = pB ? Date.UTC(pB.year, pB.month - 1, pB.day) : 0;
+        if (msA !== msB) return msB - msA;
+        return (indexMap.get(b) ?? 0) - (indexMap.get(a) ?? 0);
+      });
     }
 
     return list;
-  }, [orders, filterPendingOnly, selectedMonth, selectedYear, filterYesterdayTodayOnly, currentYesterdayTodayIsoSet, searchTerm, poColFilters, poSortConfig]);
+  }, [orders, filterPendingOnly, selectedMonth, selectedYear, filterYesterdayTodayOnly, currentYesterdayTodayIsoSet, searchTerm, poColFilters, poSortConfig, poOrderDirection]);
 
   // Safe pagination calculation (capped at 500 rows per page to prevent browser OOM/tab crash)
   const effectivePageSize = pageSize > 0 ? Math.min(pageSize, 500) : 500;
@@ -578,6 +591,24 @@ export const ProductOrderView: React.FC<ProductOrderViewProps> = ({
               {availableYears.map(yr => (
                 <option key={yr} value={yr}>{yr}</option>
               ))}
+            </select>
+          </div>
+
+          {/* Sort Direction: Old to New (Current Series) / New to Old */}
+          <div className="flex items-center gap-1 bg-white px-2 py-1 rounded-lg border border-slate-300 shadow-2xs shrink-0">
+            <ArrowUpDown className="w-3 h-3 text-blue-600 shrink-0" />
+            <span className="text-[11px] font-bold text-slate-600">Order:</span>
+            <select
+              value={poOrderDirection}
+              onChange={(e) => {
+                setPoOrderDirection(e.target.value as 'oldest' | 'newest');
+                setPoSortConfig(null);
+                setCurrentPage(1);
+              }}
+              className="text-xs font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
+            >
+              <option value="oldest">Old to New</option>
+              <option value="newest">New to Old</option>
             </select>
           </div>
 

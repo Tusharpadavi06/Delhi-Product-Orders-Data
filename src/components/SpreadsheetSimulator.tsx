@@ -871,6 +871,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
   // Month & Year Filter for Order Automation / Closed Orders tabs
   const [automationMonth, setAutomationMonth] = useState<string>('ALL');
   const [automationYear, setAutomationYear] = useState<string>('ALL');
+  const [automationOrderDir, setAutomationOrderDir] = useState<'oldest' | 'newest'>('oldest');
 
   // View mode: 'merged' (Customer A-E & N-X Vertically Merged) vs 'unmerged' (Flat row-wise)
   const [viewMode, setViewMode] = useState<'merged' | 'unmerged'>('merged');
@@ -4763,6 +4764,17 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
         if (valA > valB) return sortConfig.direction === 'asc' ? 1 : -1;
         return 0;
       });
+    } else if (automationOrderDir === 'newest') {
+      const idxMap = new Map<GroupedOrder, number>();
+      result.forEach((ord, idx) => idxMap.set(ord, idx));
+      result.sort((a, b) => {
+        const pA = parseOrderDateParts(a.orderDate, a.timestamp);
+        const pB = parseOrderDateParts(b.orderDate, b.timestamp);
+        const msA = pA ? Date.UTC(pA.year, pA.month - 1, pA.day) : 0;
+        const msB = pB ? Date.UTC(pB.year, pB.month - 1, pB.day) : 0;
+        if (msA !== msB) return msB - msA;
+        return (idxMap.get(b) ?? 0) - (idxMap.get(a) ?? 0);
+      });
     }
 
     return result;
@@ -4772,6 +4784,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
     statusFilter,
     automationMonth,
     automationYear,
+    automationOrderDir,
     searchTerm,
     colFilters,
     sortConfig,
@@ -6507,6 +6520,25 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
                   {availableAutomationYears.map(yr => (
                     <option key={yr} value={yr}>{yr}</option>
                   ))}
+                </select>
+              </div>
+
+              {/* Sort Direction: Old to New (Current Series) / New to Old */}
+              <div className="flex items-center gap-1 bg-white px-2 py-1 rounded-md border border-slate-300 shadow-2xs shrink-0">
+                <ArrowUpDown className="w-3 h-3 text-emerald-600 shrink-0" />
+                <span className="text-[11px] font-bold text-slate-600">Order:</span>
+                <select
+                  value={automationOrderDir}
+                  onChange={(e) => {
+                    setAutomationOrderDir(e.target.value as 'oldest' | 'newest');
+                    setSortConfig(null);
+                    setAutomationPage(1);
+                    setSelectedAutoItemIds(new Set());
+                  }}
+                  className="text-xs font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer pr-1"
+                >
+                  <option value="oldest">Old to New</option>
+                  <option value="newest">New to Old</option>
                 </select>
               </div>
 

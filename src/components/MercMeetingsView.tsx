@@ -404,6 +404,7 @@ export const MercMeetingsView: React.FC<MercMeetingsViewProps> = ({
   const [monthFilter, setMonthFilter] = useState<string>('ALL');
   const [yearFilter, setYearFilter] = useState<string>('ALL');
   const [sortConfig, setSortConfig] = useState<{ key: MercSortKey; direction: 'asc' | 'desc' } | null>(null);
+  const [orderDirection, setOrderDirection] = useState<'oldest' | 'newest'>('oldest');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(50);
   const [showThursdaySyncModal, setShowThursdaySyncModal] = useState(false);
@@ -586,10 +587,21 @@ export const MercMeetingsView: React.FC<MercMeetingsViewProps> = ({
           sensitivity: 'base'
         }) * dir;
       });
+    } else if (orderDirection === 'newest') {
+      const idxMap = new Map<MercMeetingRow, number>();
+      list.forEach((row, idx) => idxMap.set(row, idx));
+      list = [...list].sort((a, b) => {
+        const pA = parseTnaDateParts(a.orderDate);
+        const pB = parseTnaDateParts(b.orderDate);
+        const msA = pA ? Date.UTC(pA.year, pA.month - 1, pA.day) : 0;
+        const msB = pB ? Date.UTC(pB.year, pB.month - 1, pB.day) : 0;
+        if (msA !== msB) return msB - msA;
+        return (idxMap.get(b) ?? 0) - (idxMap.get(a) ?? 0);
+      });
     }
 
     return list;
-  }, [baseFilteredRows, colFilters, sortConfig]);
+  }, [baseFilteredRows, colFilters, sortConfig, orderDirection]);
 
   // Unique values for the currently open column header filter popover (cascading from other active filters)
   const activeFilterOptions = useMemo(() => {
@@ -1049,6 +1061,24 @@ export const MercMeetingsView: React.FC<MercMeetingsViewProps> = ({
               {availableYears.map(y => (
                 <option key={y} value={y}>{y}</option>
               ))}
+            </select>
+          </div>
+
+          {/* Sort Direction: Old to New (Current Series) / New to Old */}
+          <div className="flex items-center gap-1 bg-white px-2 py-1 rounded-md border border-slate-300 shadow-2xs shrink-0">
+            <ArrowUpDown className="w-3 h-3 text-amber-700 shrink-0" />
+            <span className="text-[11px] font-semibold text-slate-600">Order:</span>
+            <select
+              value={orderDirection}
+              onChange={(e) => {
+                setOrderDirection(e.target.value as 'oldest' | 'newest');
+                setSortConfig(null);
+                setPage(1);
+              }}
+              className="text-xs font-semibold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
+            >
+              <option value="oldest">Old to New</option>
+              <option value="newest">New to Old</option>
             </select>
           </div>
 

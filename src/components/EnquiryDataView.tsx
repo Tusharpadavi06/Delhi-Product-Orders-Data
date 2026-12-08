@@ -10,23 +10,36 @@ import {
   ChevronRight,
   ExternalLink,
   ArrowUpDown,
-  RotateCcw
+  RotateCcw,
+  Plus,
+  Trash2,
+  Clock,
+  MessageSquarePlus
 } from 'lucide-react';
 import {
   DEFAULT_ENQUIRY_WEBAPP_URL,
+  ENQUIRY_COL_O_INDEX_0,
+  ENQUIRY_COL_Q_INDEX_0,
   ENQUIRY_STATUS_COL_INDEX_0,
   ENQUIRY_STATUS_OPTIONS,
   ENQUIRY_TAB_NAME,
   LOCAL_STORAGE_ENQUIRY_CACHE,
   LOCAL_STORAGE_ENQUIRY_COUNT,
+  LOCAL_STORAGE_ENQUIRY_HISTORY,
+  EnquiryRemarkEntry,
   EnquirySheetPayload,
   EnquirySheetRow,
   buildEnquiryHeaderGroups,
+  buildEnquiryHistoryKey,
   colIndexToLetter,
+  formatEnquirySheetNote,
+  formatEnquiryTimestampNow,
   isEnquiryColEditable,
   isEnquiryDateCol,
   isEnquiryFromSep2026Onwards,
+  isEnquiryHistoryCol,
   normalizeEnquiryStatus,
+  parseEnquirySheetNote,
   parseEnquiryTimestampMs,
   toEnquiryHtmlDateValue
 } from '../utils/enquiryUtils';
@@ -42,6 +55,7 @@ interface PendingCellUpdate {
   rowIndex: number;
   colIndex: number;
   value: string;
+  note?: string;
 }
 
 const DEFAULT_PAGE_SIZE = 100;
@@ -56,6 +70,8 @@ const GROUP_HEADER_PALETTE = [
 
 export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
   isFullWidth,
+  firebaseUrl,
+  firebaseSecret,
   onRowCountChange
 }) => {
   const webAppUrl = DEFAULT_ENQUIRY_WEBAPP_URL;
@@ -103,6 +119,76 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest'); // Default: New to Old
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
+
+  // Multi-update timestamped Remark History for Col O (14) & Col Q (16)
+  const [remarkHistoryMap, setRemarkHistoryMap] = useState<Record<string, EnquiryRemarkEntry[]>>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_STORAGE_ENQUIRY_HISTORY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  });
+  const [historyModal, setHistoryModal] = useState<{
+    rowIndex: number;
+    colIndex: number; // 14 (Col O) or 16 (Col Q)
+  } | null>(null);
+  const [newRemarkDraft, setNewRemarkDraft] = useState<string>('');
+
+  const persistHistoryEntryToFirebase = useCallback(
+    async (histKey: string, list: EnquiryRemarkEntry[]) => {
+      const cleanBase = (firebaseUrl || '').trim().replace(/\/+$/, '');
+      if (!cleanBase || !cleanBase.startsWith('http')) return;
+      const cleanSecret = (firebaseSecret || '').trim();
+      const authQuery = cleanSecret ? `?auth=${encodeURIComponent(cleanSecret)}` : '';
+      try {
+        await fetch(`${cleanBase}/enquiry_remark_history/${encodeURIComponent(histKey)}.json${authQuery}`, {
+          method: list.length > 0 ? 'PUT' : 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: list.length > 0 ? JSON.stringify(list) : undefined
+        });
+      } catch {}
+    },
+    [firebaseUrl, firebaseSecret]
+  );
+
+  // Sync remarkHistoryMap to localStorage whenever updated
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_STORAGE_ENQUIRY_HISTORY, JSON.stringify(remarkHistoryMap));
+    } catch {}
+  }, [remarkHistoryMap]);
+
+  // Load shared remark history from isolated Firebase node on mount
+  useEffect(() => {
+    const cleanBase = (firebaseUrl || '').trim().replace(/\/+$/, '');
+    if (!cleanBase || !cleanBase.startsWith('http')) return;
+    const cleanSecret = (firebaseSecret || '').trim();
+    const authQuery = cleanSecret ? `?auth=${encodeURIComponent(cleanSecret)}` : '';
+    let cancelled = false;
+    fetch(`${cleanBase}/enquiry_remark_history.json${authQuery}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (cancelled || !data || typeof data !== 'object' || data.error) return;
+        setRemarkHistoryMap(prev => {
+          const merged = { ...prev };
+          Object.entries(data).forEach(([k, val]) => {
+            if (!Array.isArray(val)) return;
+            const localList = prev[k] || [];
+            if (val.length >= localList.length) {
+              merged[k] = val as EnquiryRemarkEntry[];
+            }
+          });
+          return merged;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUrl, firebaseSecret]);
 
   // Fetch live data from Google Sheet via deployed Web App URL
   const fetchEnquirySheet = useCallback(
@@ -177,12 +263,40 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
           });
         }
 
+        const sheetNotes: Record<string, string> =
+          json.notes && typeof json.notes === 'object' ? json.notes : {};
+
+        // Merge any Google Sheet Note Cards (Col O & Col Q) into remarkHistoryMap
+        if (Object.keys(sheetNotes).length > 0) {
+          setRemarkHistoryMap(prev => {
+            let changed = false;
+            const merged = { ...prev };
+            rows.forEach(r => {
+              const enquiryId = r.cells[0] || '';
+              [ENQUIRY_COL_O_INDEX_0, ENQUIRY_COL_Q_INDEX_0].forEach(cIdx => {
+                const rawNote = sheetNotes[`${r.rowIndex}:${cIdx}`];
+                if (!rawNote) return;
+                const parsedEntries = parseEnquirySheetNote(rawNote);
+                if (parsedEntries.length === 0) return;
+                const hKey = buildEnquiryHistoryKey(enquiryId, r.rowIndex, cIdx);
+                const existing = merged[hKey] || [];
+                if (parsedEntries.length > existing.length) {
+                  merged[hKey] = parsedEntries;
+                  changed = true;
+                }
+              });
+            });
+            return changed ? merged : prev;
+          });
+        }
+
         const nextPayload: EnquirySheetPayload = {
           headerRow1,
           headerRow2,
           headerRow3,
           rows,
           dropdowns,
+          notes: sheetNotes,
           sheetName: json.sheetName || ENQUIRY_TAB_NAME,
           lastSyncedAt: new Date().toLocaleTimeString(),
           source: 'webapp'
@@ -255,7 +369,7 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
         const triedStatusCol = validUpdates.some(u => u.colIndex === ENQUIRY_STATUS_COL_INDEX_0);
         if (triedStatusCol && Number(json.updatedCount || 0) === 0) {
           setErrorMsg(
-            'Inquiry Status (Col P) update ke liye Apps Script me ALLOWED_EDIT_COLS ke andar "16: true" add karke New Version deploy karein.'
+            'Column P (Inquiry Status) could not be saved yet. Please add "16: true" to ALLOWED_EDIT_COLS in your Google Apps Script and deploy a New Version.'
           );
           return;
         }
@@ -580,12 +694,12 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
         } select-text relative fms-sheet-scroll border border-slate-300 rounded-lg shadow-inner bg-white`}
       >
         <table className="w-max min-w-full border-collapse text-xs text-left">
-          <thead className="sticky top-0 z-30 select-none border-b-2 border-slate-800">
-            {/* ROW 1: Section Group Banners (1. INQUIRY DETAILS, 2. CUSTOMER REQUIREMENT, etc.) */}
-            <tr className="text-[10.5px] font-extrabold tracking-wide leading-tight">
+          <thead className="sticky top-0 z-30 select-none border-b-2 border-slate-800 bg-white">
+            {/* ROW 1: Compact Section Group Banners */}
+            <tr className="text-[9.5px] font-extrabold tracking-wide leading-tight">
               <th
                 rowSpan={hasSubHeaderRow ? 3 : 2}
-                className="px-2 py-1.5 text-center bg-slate-900 text-slate-200 border-r border-b border-slate-700 w-11 sticky left-0 z-40 align-middle"
+                className="px-1.5 py-0.5 text-center bg-slate-900 text-slate-200 border-r border-b border-slate-700 w-10 sticky left-0 z-40 align-middle"
               >
                 Row
               </th>
@@ -593,7 +707,7 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
                 <th
                   key={`grp-${grp.startCol}`}
                   colSpan={grp.colSpan}
-                  className={`px-2.5 py-1.5 text-center border-r border-b whitespace-nowrap ${
+                  className={`px-2 py-0.5 text-center border-r border-b whitespace-nowrap ${
                     GROUP_HEADER_PALETTE[idx % GROUP_HEADER_PALETTE.length]
                   }`}
                 >
@@ -602,8 +716,8 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
               ))}
             </tr>
 
-            {/* ROW 2: Primary Column Headings from Sheet Row 2 (or Row 3 where Row 2 is blank) */}
-            <tr className="text-[11px] font-bold leading-snug">
+            {/* ROW 2: Compact Primary Column Headings */}
+            <tr className="text-[10px] font-bold leading-tight">
               {columnMeta.map((col) => {
                 const isHO = col.colIdx >= 7 && col.colIdx <= 14;
                 const isStatusCol = col.colIdx === ENQUIRY_STATUS_COL_INDEX_0;
@@ -619,29 +733,34 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
                 const isFilterableHere = FILTERABLE_COL_INDICES.has(col.colIdx) && (!hasSubHeaderRow || !col.hasBothDistinct);
                 const activeFilterVal = colFilters[col.colIdx] || '';
                 const filterOpts = colFilterOptions[col.colIdx] || [];
+                const compactPrimary = col.primaryLabel.replace(/\s*\n\s*/g, ' ').trim();
 
                 return (
                   <th
                     key={`h2-${col.colIdx}`}
                     rowSpan={hasSubHeaderRow && !col.hasBothDistinct ? 2 : 1}
-                    className={`px-2 py-1.5 border-r border-b border-slate-300 text-center align-middle whitespace-pre-line ${bgClass}`}
+                    title={compactPrimary}
+                    className={`px-1.5 py-0.5 border-r border-b border-slate-300 text-center align-middle ${bgClass}`}
                     style={{
                       minWidth: isStatusCol
-                        ? '120px'
+                        ? '115px'
                         : isHO || isQS
-                        ? '150px'
-                        : FILTERABLE_COL_INDICES.has(col.colIdx)
                         ? '145px'
+                        : FILTERABLE_COL_INDICES.has(col.colIdx)
+                        ? '140px'
                         : col.colIdx === 5
                         ? '210px'
-                        : '115px'
+                        : '110px',
+                      maxWidth: col.colIdx === 5 ? '230px' : '180px'
                     }}
                   >
-                    <div className="flex flex-col items-center justify-center gap-1">
-                      <span className="text-[9.5px] font-mono font-bold text-slate-500">
-                        {col.letter}
-                      </span>
-                      <span>{col.primaryLabel}</span>
+                    <div className="flex flex-col items-center justify-center gap-0.5">
+                      <div className="line-clamp-2 leading-tight">
+                        <span className="font-mono text-[9px] font-bold text-slate-500 mr-1">
+                          {col.letter}·
+                        </span>
+                        <span>{compactPrimary}</span>
+                      </div>
                       {isFilterableHere && (
                         <select
                           value={activeFilterVal}
@@ -650,12 +769,12 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
                             setColFilters(prev => ({ ...prev, [col.colIdx]: val }));
                             setPage(1);
                           }}
-                          className={`mt-0.5 w-full max-w-[140px] px-1 py-0.5 text-[10px] font-semibold rounded border focus:outline-none focus:ring-1 focus:ring-violet-500 cursor-pointer ${
+                          className={`w-full max-w-[136px] h-[18px] px-1 py-0 text-[9.5px] font-semibold rounded border focus:outline-none focus:ring-1 focus:ring-violet-500 cursor-pointer ${
                             activeFilterVal
                               ? 'bg-violet-100 border-violet-500 text-violet-950'
                               : 'bg-white border-slate-300 text-slate-700'
                           }`}
-                          title={`Filter by ${col.primaryLabel}`}
+                          title={`Filter by ${compactPrimary}`}
                         >
                           <option value="">All ({filterOpts.length})</option>
                           {filterOpts.map(opt => (
@@ -671,26 +790,28 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
               })}
             </tr>
 
-            {/* ROW 3: Secondary Sub-Headings from Sheet Row 3 (only for columns with distinct Row 2 & Row 3 text) */}
+            {/* ROW 3: Compact Secondary Sub-Headings (Fully Opaque so scrolling data never bleeds through) */}
             {hasSubHeaderRow && (
-              <tr className="text-[10px] font-semibold leading-tight">
+              <tr className="text-[9.5px] font-semibold leading-tight">
                 {columnMeta.map((col) => {
                   if (!col.hasBothDistinct) return null;
                   const isHO = col.colIdx >= 7 && col.colIdx <= 14;
                   const isFilterableHere = FILTERABLE_COL_INDICES.has(col.colIdx);
                   const activeFilterVal = colFilters[col.colIdx] || '';
                   const filterOpts = colFilterOptions[col.colIdx] || [];
+                  const compactSecondary = col.secondaryLabel.replace(/\s*\n\s*/g, ' ').trim();
                   return (
                     <th
                       key={`h3-${col.colIdx}`}
-                      className={`px-2 py-1 border-r border-slate-300 text-center whitespace-pre-line ${
+                      title={compactSecondary}
+                      className={`px-1.5 py-0.5 border-r border-slate-300 text-center ${
                         isHO
-                          ? 'bg-amber-100/70 text-amber-900'
-                          : 'bg-slate-200/75 text-slate-700'
+                          ? 'bg-amber-100 text-amber-900'
+                          : 'bg-slate-200 text-slate-700'
                       }`}
                     >
-                      <div className="flex flex-col items-center justify-center gap-1">
-                        <span>{col.secondaryLabel}</span>
+                      <div className="flex flex-col items-center justify-center gap-0.5">
+                        <span className="truncate max-w-[175px]">{compactSecondary}</span>
                         {isFilterableHere && (
                           <select
                             value={activeFilterVal}
@@ -699,12 +820,12 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
                               setColFilters(prev => ({ ...prev, [col.colIdx]: val }));
                               setPage(1);
                             }}
-                            className={`w-full max-w-[140px] px-1 py-0.5 text-[10px] font-semibold rounded border focus:outline-none focus:ring-1 focus:ring-violet-500 cursor-pointer ${
+                            className={`w-full max-w-[136px] h-[18px] px-1 py-0 text-[9.5px] font-semibold rounded border focus:outline-none focus:ring-1 focus:ring-violet-500 cursor-pointer ${
                               activeFilterVal
                                 ? 'bg-violet-100 border-violet-500 text-violet-950'
                                 : 'bg-white border-slate-300 text-slate-700'
                             }`}
-                            title={`Filter by ${col.secondaryLabel}`}
+                            title={`Filter by ${compactSecondary}`}
                           >
                             <option value="">All ({filterOpts.length})</option>
                             {filterOpts.map(opt => (
@@ -877,6 +998,82 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
                       );
                     }
 
+                    // Multi-Update Timestamped History Card Columns: O (14) & Q (16)
+                    if (isEnquiryHistoryCol(colIdx)) {
+                      const enquiryId = row.cells[0] || '';
+                      const hKey = buildEnquiryHistoryKey(enquiryId, row.rowIndex, colIdx);
+                      const histList = remarkHistoryMap[hKey] || [];
+                      const latestEntry = histList.length > 0 ? histList[histList.length - 1] : null;
+                      const displayRemark = latestEntry ? latestEntry.text : val;
+                      const isColO = colIdx === ENQUIRY_COL_O_INDEX_0;
+                      const hoverTitle = latestEntry
+                        ? `Current (${latestEntry.timestamp}): ${latestEntry.text}\nClick to view all ${histList.length} update${histList.length > 1 ? 's' : ''} or add new`
+                        : val
+                        ? `${val}\nClick to view history or add timestamped update`
+                        : 'Click to add timestamped update';
+
+                      return (
+                        <td
+                          key={cellKey}
+                          className={`px-1 py-0.5 border-r border-slate-200 ${
+                            isPending
+                              ? 'bg-amber-100/70'
+                              : isSaved
+                              ? 'bg-emerald-50/80'
+                              : isColO
+                              ? 'bg-amber-50/35'
+                              : 'bg-violet-50/35'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1 min-w-[165px] max-w-[230px]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNewRemarkDraft('');
+                                setHistoryModal({ rowIndex: row.rowIndex, colIndex: colIdx });
+                              }}
+                              title={hoverTitle}
+                              className="flex-1 min-w-0 text-left px-1.5 py-1 text-[11px] bg-white/95 hover:bg-white border border-slate-300/80 hover:border-violet-400 rounded cursor-pointer transition-colors"
+                            >
+                              {displayRemark ? (
+                                <div className="truncate font-medium text-slate-900">
+                                  {displayRemark}
+                                </div>
+                              ) : (
+                                <span className="text-slate-400">— Add update...</span>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNewRemarkDraft('');
+                                setHistoryModal({ rowIndex: row.rowIndex, colIndex: colIdx });
+                              }}
+                              title={hoverTitle}
+                              className={`shrink-0 h-6 min-w-[22px] px-1.5 rounded border text-[10px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
+                                histList.length > 0
+                                  ? isColO
+                                    ? 'bg-amber-700 text-white border-amber-800 hover:bg-amber-800'
+                                    : 'bg-violet-700 text-white border-violet-800 hover:bg-violet-800'
+                                  : isColO
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200'
+                                  : 'bg-violet-100 text-violet-900 border-violet-300 hover:bg-violet-200'
+                              }`}
+                            >
+                              {isSaving ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : histList.length > 0 ? (
+                                `+${histList.length}`
+                              ) : (
+                                '+'
+                              )}
+                            </button>
+                          </div>
+                        </td>
+                      );
+                    }
+
                     // Editable Columns H-O & Q-S
                     return (
                       <td
@@ -1005,6 +1202,304 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* MULTI-UPDATE TIMESTAMPED HISTORY CARD MODAL (Col O & Col Q) */}
+      {historyModal && (() => {
+        const activeRow = sheetData.rows.find(r => r.rowIndex === historyModal.rowIndex);
+        if (!activeRow) return null;
+
+        const enquiryId = activeRow.cells[0] || `Row ${activeRow.rowIndex}`;
+        const customerName = activeRow.cells[3] || '';
+        const unitName = activeRow.cells[6] || '';
+        const activeCol = historyModal.colIndex;
+        const isColO = activeCol === ENQUIRY_COL_O_INDEX_0;
+
+        const keyO = buildEnquiryHistoryKey(enquiryId, activeRow.rowIndex, ENQUIRY_COL_O_INDEX_0);
+        const keyQ = buildEnquiryHistoryKey(enquiryId, activeRow.rowIndex, ENQUIRY_COL_Q_INDEX_0);
+        const listO = remarkHistoryMap[keyO] || [];
+        const listQ = remarkHistoryMap[keyQ] || [];
+
+        const activeKey = isColO ? keyO : keyQ;
+        const activeList = isColO ? listO : listQ;
+        const currentCellText = String(activeRow.cells[activeCol] || '').trim();
+        const hasUntrackedExisting = activeList.length === 0 && currentCellText !== '';
+        const colTitle = isColO ? 'Col O · Latest Customer Update' : 'Col Q · Next Action Required';
+
+        const commitHistoryUpdate = (nextList: EnquiryRemarkEntry[]) => {
+          const latestVal = nextList.length > 0 ? nextList[nextList.length - 1].text : '';
+          const noteCardText = formatEnquirySheetNote(nextList, colTitle);
+
+          setRemarkHistoryMap(prev => {
+            const copy = { ...prev };
+            if (nextList.length > 0) copy[activeKey] = nextList;
+            else delete copy[activeKey];
+            return copy;
+          });
+          persistHistoryEntryToFirebase(activeKey, nextList);
+
+          // Update visible cell immediately to latest remark
+          setSheetData(prev => ({
+            ...prev,
+            rows: prev.rows.map(r => {
+              if (r.rowIndex !== activeRow.rowIndex) return r;
+              const nextCells = [...r.cells];
+              nextCells[activeCol] = latestVal;
+              return { ...r, cells: nextCells };
+            })
+          }));
+
+          // Push BOTH latest cell value AND full Google Sheet Note Card
+          const updateObj: PendingCellUpdate = {
+            rowIndex: activeRow.rowIndex,
+            colIndex: activeCol,
+            value: latestVal,
+            note: noteCardText
+          };
+          setPendingUpdates(prev => ({ ...prev, [`${activeRow.rowIndex}:${activeCol}`]: updateObj }));
+          pushCellUpdatesToSheet([updateObj]);
+        };
+
+        const handleAddUpdate = (e: React.FormEvent) => {
+          e.preventDefault();
+          const cleanText = newRemarkDraft.trim();
+          if (!cleanText) return;
+
+          const now = new Date();
+          const nextList: EnquiryRemarkEntry[] = [...activeList];
+
+          // Preserve existing plain text remark as Entry #1 so nothing is lost
+          if (nextList.length === 0 && currentCellText) {
+            nextList.push({
+              id: `prev_${Date.now()}`,
+              text: currentCellText,
+              timestamp: 'Previous Update',
+              createdAt: new Date(now.getTime() - 1000).toISOString()
+            });
+          }
+
+          nextList.push({
+            id: `upd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            text: cleanText,
+            timestamp: formatEnquiryTimestampNow(now),
+            createdAt: now.toISOString()
+          });
+
+          commitHistoryUpdate(nextList);
+          setNewRemarkDraft('');
+        };
+
+        const handleDeleteUpdate = (entryId: string) => {
+          const nextList = activeList.filter(item => item.id !== entryId);
+          commitHistoryUpdate(nextList);
+        };
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+            onClick={() => setHistoryModal(null)}
+          >
+            <div
+              className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden text-xs"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                      isColO ? 'bg-amber-600' : 'bg-violet-600'
+                    }`}
+                  >
+                    <MessageSquarePlus className="w-4 h-4 text-white" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="font-bold text-sm text-white">Update History Card</h3>
+                      <span className="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded bg-white/15 text-amber-200">
+                        {enquiryId}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 truncate mt-0.5">
+                      {customerName}
+                      {unitName ? ` · ${unitName}` : ''} · Sheet Row #{activeRow.rowIndex}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHistoryModal(null)}
+                  className="p-1 text-slate-400 hover:text-white hover:bg-white/10 rounded cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Column O / Column Q Switcher Tabs */}
+              <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewRemarkDraft('');
+                    setHistoryModal({ rowIndex: activeRow.rowIndex, colIndex: ENQUIRY_COL_O_INDEX_0 });
+                  }}
+                  className={`px-3 py-2 text-xs font-bold border-b-2 transition-colors cursor-pointer ${
+                    isColO
+                      ? 'bg-white text-amber-900 border-amber-600'
+                      : 'text-slate-600 border-transparent hover:bg-slate-100'
+                  }`}
+                >
+                  Col O · Latest Customer Update ({listO.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewRemarkDraft('');
+                    setHistoryModal({ rowIndex: activeRow.rowIndex, colIndex: ENQUIRY_COL_Q_INDEX_0 });
+                  }}
+                  className={`px-3 py-2 text-xs font-bold border-b-2 transition-colors cursor-pointer ${
+                    !isColO
+                      ? 'bg-white text-violet-900 border-violet-600'
+                      : 'text-slate-600 border-transparent hover:bg-slate-100'
+                  }`}
+                >
+                  Col Q · Next Action Required ({listQ.length})
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3.5 max-h-[72vh] overflow-y-auto">
+                {/* Add New Timestamped Update Form */}
+                <form
+                  onSubmit={handleAddUpdate}
+                  className={`p-3 rounded-lg border space-y-2 ${
+                    isColO ? 'bg-amber-50/70 border-amber-200' : 'bg-violet-50/70 border-violet-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                      <Plus className="w-3.5 h-3.5" />
+                      Add New Update ({isColO ? 'Col O' : 'Col Q'})
+                    </span>
+                    <span className="text-[10px] text-slate-600 font-mono flex items-center gap-1">
+                      <Clock className="w-3 h-3" />
+                      Date &amp; Time auto-saved
+                    </span>
+                  </div>
+                  <div className="flex gap-2 items-end">
+                    <textarea
+                      rows={2}
+                      value={newRemarkDraft}
+                      onChange={(e) => setNewRemarkDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleAddUpdate(e);
+                        }
+                      }}
+                      placeholder={
+                        isColO
+                          ? 'Enter customer follow-up update (Press Enter to save)...'
+                          : 'Enter next action required (Press Enter to save)...'
+                      }
+                      autoFocus
+                      className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500 resize-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!newRemarkDraft.trim()}
+                      className={`px-3.5 py-2 text-xs font-bold text-white rounded-md shadow-xs disabled:opacity-50 cursor-pointer shrink-0 inline-flex items-center gap-1 ${
+                        isColO ? 'bg-amber-700 hover:bg-amber-800' : 'bg-violet-700 hover:bg-violet-800'
+                      }`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                </form>
+
+                {/* All Updates History List (Newest / Current on Top, Old Updates One-by-One Below) */}
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold text-slate-700 flex items-center justify-between">
+                    <span>
+                      All Updates ({activeList.length + (hasUntrackedExisting ? 1 : 0)})
+                    </span>
+                    <span className="text-[10px] font-normal text-slate-500">
+                      Current remark displays in cell · Full history attaches as Card in Google Sheet
+                    </span>
+                  </div>
+
+                  {activeList.length === 0 && !hasUntrackedExisting ? (
+                    <div className="py-6 text-center text-slate-400 border border-dashed border-slate-200 rounded-lg">
+                      No updates added yet for {isColO ? 'Column O' : 'Column Q'}.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {[...activeList].reverse().map((entry, revIdx) => {
+                        const seqNum = activeList.length - revIdx;
+                        const isLatest = revIdx === 0;
+                        return (
+                          <div
+                            key={entry.id}
+                            className={`p-2.5 rounded-lg border flex items-start justify-between gap-2 ${
+                              isLatest
+                                ? 'bg-emerald-50/60 border-emerald-300'
+                                : 'bg-white border-slate-200'
+                            }`}
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">
+                                  #{seqNum}
+                                </span>
+                                {isLatest && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-600 text-white">
+                                    Current
+                                  </span>
+                                )}
+                                <span className="font-mono text-[10.5px] font-semibold text-slate-600 flex items-center gap-1">
+                                  <Clock className="w-3 h-3 text-slate-400" />
+                                  {entry.timestamp}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-900 whitespace-pre-wrap leading-relaxed">
+                                {entry.text}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteUpdate(entry.id)}
+                              title="Delete this update"
+                              className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+
+                      {hasUntrackedExisting && (
+                        <div className="p-2.5 rounded-lg border bg-amber-50/40 border-amber-200 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-amber-200 text-amber-900">
+                              #1
+                            </span>
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-600 text-white">
+                              Current
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-500">
+                              Existing Sheet Value
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-900 whitespace-pre-wrap">{currentCellText}</p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

@@ -189,6 +189,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
   const [stageFilter, setStageFilter] = useState<string>('ALL');
   const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
   const [sortConfig, setSortConfig] = useState<{ key: TnaColKey; direction: 'asc' | 'desc' } | null>(null);
+  const [orderDirection, setOrderDirection] = useState<'oldest' | 'newest'>('oldest');
   const [activeFilterCol, setActiveFilterCol] = useState<TnaColKey | null>(null);
   const [filterSearch, setFilterSearch] = useState('');
 
@@ -277,10 +278,21 @@ export const TNAView: React.FC<TNAViewProps> = ({
         const cmp = va.localeCompare(vb, undefined, { numeric: true, sensitivity: 'base' });
         return sortConfig.direction === 'asc' ? cmp : -cmp;
       });
+    } else if (orderDirection === 'newest') {
+      const idxMap = new Map<TnaRowItem, number>();
+      list.forEach((row, idx) => idxMap.set(row, idx));
+      list = [...list].sort((a, b) => {
+        const pA = parseTnaDateParts(a.orderDate);
+        const pB = parseTnaDateParts(b.orderDate);
+        const msA = pA ? Date.UTC(pA.year, pA.month - 1, pA.day) : 0;
+        const msB = pB ? Date.UTC(pB.year, pB.month - 1, pB.day) : 0;
+        if (msA !== msB) return msB - msA;
+        return (idxMap.get(b) ?? 0) - (idxMap.get(a) ?? 0);
+      });
     }
 
     return list;
-  }, [tnaRows, searchTerm, monthFilter, yearFilter, stageFilter, colFilters, sortConfig]);
+  }, [tnaRows, searchTerm, monthFilter, yearFilter, stageFilter, colFilters, sortConfig, orderDirection]);
 
   const totalPages = Math.max(1, pageSize === 0 ? 1 : Math.ceil(filteredRows.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -476,6 +488,24 @@ export const TNAView: React.FC<TNAViewProps> = ({
               <option value="Dispatch">Dispatch</option>
               <option value="Balance Fabric">Balance Fabric</option>
               <option value="BLANK">Pending / Blank</option>
+            </select>
+          </div>
+
+          {/* Sort Direction: Old to New (Current Series) / New to Old */}
+          <div className="flex items-center gap-1 bg-white px-2 py-1 rounded-md border border-slate-300 shadow-2xs shrink-0">
+            <ArrowUpDown className="w-3 h-3 text-teal-600 shrink-0" />
+            <span className="text-[11px] font-bold text-slate-600">Order:</span>
+            <select
+              value={orderDirection}
+              onChange={(e) => {
+                setOrderDirection(e.target.value as 'oldest' | 'newest');
+                setSortConfig(null);
+                setPage(1);
+              }}
+              className="text-xs font-semibold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
+            >
+              <option value="oldest">Old to New</option>
+              <option value="newest">New to Old</option>
             </select>
           </div>
 
