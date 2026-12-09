@@ -18,6 +18,8 @@ import {
   TnaDateHistoryEntry,
   TnaManualEntry,
   TnaRowItem,
+  buildTnaStageDelayTooltip,
+  formatTnaDelayDays,
   parseTnaDateParts,
   toHtmlDateInputValue,
   toTnaStorageDate
@@ -71,6 +73,9 @@ type TnaColKey =
   | 'unitOfItem'
   | 'deliveryDate'
   | 'orderStatus'
+  | 'stdCuttingPantLot'
+  | 'stdCuttingSent'
+  | 'stdCuttingReceived'
   | 'labdipCommittedDate'
   | 'labdipActualDate'
   | 'labdipRejectionDate'
@@ -94,7 +99,7 @@ interface TnaColDef {
   key: TnaColKey;
   label: string;
   width: number;
-  group: 'order' | 'labdip' | 'fob' | 'dispatch' | 'balance';
+  group: 'order' | 'std_cutting' | 'labdip' | 'fob' | 'dispatch' | 'balance';
   isNumeric?: boolean;
 }
 
@@ -110,18 +115,22 @@ const TNA_COLUMNS: TnaColDef[] = [
   { key: 'unitOfItem', label: 'Unit Of Item', width: 62, group: 'order' },
   { key: 'deliveryDate', label: 'Delivery Date', width: 74, group: 'order' },
   { key: 'orderStatus', label: 'Order Status', width: 88, group: 'order' },
+  // Standard Cutting (Date + Remark side-by-side)
+  { key: 'stdCuttingPantLot', label: 'Pant Lot Stand', width: 210, group: 'std_cutting' },
+  { key: 'stdCuttingSent', label: 'Sent Date', width: 210, group: 'std_cutting' },
+  { key: 'stdCuttingReceived', label: 'Received Date', width: 210, group: 'std_cutting' },
   // Step 1. Lapdip (L-P)
   { key: 'labdipCommittedDate', label: 'Commited Date', width: 104, group: 'labdip' },
   { key: 'labdipActualDate', label: 'Actual Date', width: 104, group: 'labdip' },
   { key: 'labdipRejectionDate', label: 'Rejection Date', width: 128, group: 'labdip' },
   { key: 'labdipApprovalDate', label: 'Approval Date', width: 104, group: 'labdip' },
-  { key: 'labdipDelayDays', label: 'Delay Days', width: 54, group: 'labdip', isNumeric: true },
+  { key: 'labdipDelayDays', label: 'Delay Days', width: 76, group: 'labdip', isNumeric: true },
   // Step 2. FOB (Q-U)
   { key: 'fobCommittedDate', label: 'Commited Date', width: 104, group: 'fob' },
   { key: 'fobActualDate', label: 'Actual Date', width: 104, group: 'fob' },
   { key: 'fobRejectionDate', label: 'Rejection Date', width: 128, group: 'fob' },
   { key: 'fobApprovalDate', label: 'Approval Date', width: 104, group: 'fob' },
-  { key: 'fobDelayDays', label: 'Delay Days', width: 54, group: 'fob', isNumeric: true },
+  { key: 'fobDelayDays', label: 'Delay Days', width: 76, group: 'fob', isNumeric: true },
   // Step 3. Dispatch (V-W)
   { key: 'actualDispatchDate', label: 'Actual Dispatch Date', width: 104, group: 'dispatch' },
   { key: 'totalDispatchedQty', label: 'Total Dispatched Qty', width: 64, group: 'dispatch', isNumeric: true },
@@ -131,7 +140,7 @@ const TNA_COLUMNS: TnaColDef[] = [
   { key: 'actualBalanceDispatchDate', label: 'Actual balance dispatch Date', width: 104, group: 'balance' },
   { key: 'balanceDispatchQty', label: 'Dispatch qty', width: 58, group: 'balance', isNumeric: true },
   { key: 'orderRemarks', label: 'Order Remarks', width: 110, group: 'balance' },
-  { key: 'balanceDelayDays', label: 'Delay Days', width: 54, group: 'balance', isNumeric: true }
+  { key: 'balanceDelayDays', label: 'Delay Days', width: 76, group: 'balance', isNumeric: true }
 ];
 
 const MONTH_NAMES = [
@@ -152,9 +161,15 @@ function getTnaCellDisplayValue(row: TnaRowItem, colKey: TnaColKey): string {
     case 'unitOfItem': return row.unitOfItem || '';
     case 'deliveryDate': return row.deliveryDate || '';
     case 'orderStatus': return row.orderStatus || '';
-    case 'labdipDelayDays': return row.labdipDelayDays !== null ? String(row.labdipDelayDays) : '';
-    case 'fobDelayDays': return row.fobDelayDays !== null ? String(row.fobDelayDays) : '';
-    case 'balanceDelayDays': return row.balanceDelayDays !== null ? String(row.balanceDelayDays) : '';
+    case 'stdCuttingPantLot':
+      return [row.manual.stdCuttingPantLotDate, row.manual.stdCuttingPantLotRemark].filter(Boolean).join(' - ');
+    case 'stdCuttingSent':
+      return [row.manual.stdCuttingSentDate, row.manual.stdCuttingSentRemark].filter(Boolean).join(' - ');
+    case 'stdCuttingReceived':
+      return [row.manual.stdCuttingReceivedDate, row.manual.stdCuttingReceivedRemark].filter(Boolean).join(' - ');
+    case 'labdipDelayDays': return formatTnaDelayDays(row.labdipDelayDays);
+    case 'fobDelayDays': return formatTnaDelayDays(row.fobDelayDays);
+    case 'balanceDelayDays': return formatTnaDelayDays(row.balanceDelayDays);
     default: return String(row.manual[colKey as keyof TnaManualEntry] ?? '');
   }
 }
@@ -253,7 +268,10 @@ export const TNAView: React.FC<TNAViewProps> = ({
           row.itemName.toLowerCase().includes(q) ||
           row.color.toLowerCase().includes(q) ||
           row.unit.toLowerCase().includes(q) ||
-          row.manual.orderRemarks.toLowerCase().includes(q);
+          row.manual.orderRemarks.toLowerCase().includes(q) ||
+          row.manual.stdCuttingPantLotRemark.toLowerCase().includes(q) ||
+          row.manual.stdCuttingSentRemark.toLowerCase().includes(q) ||
+          row.manual.stdCuttingReceivedRemark.toLowerCase().includes(q);
         if (!hit) return false;
       }
 
@@ -381,19 +399,21 @@ export const TNAView: React.FC<TNAViewProps> = ({
     return m.stepDateHistory?.[field] || [];
   };
 
-  const renderDelayBadge = (days: number | null) => {
+  const renderDelayBadge = (days: number | null, tooltip?: string) => {
     if (days === null) {
       return <span className="text-slate-300 text-[10px]">—</span>;
     }
+    const safeDays = Math.max(0, Math.round(days));
     const cls =
-      days > 0
+      safeDays > 0
         ? 'bg-rose-100 text-rose-800 border-rose-300'
-        : days < 0
-        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-        : 'bg-slate-100 text-slate-700 border-slate-300';
+        : 'bg-emerald-100 text-emerald-800 border-emerald-300';
     return (
-      <span className={`inline-block px-1 py-0 rounded border font-mono text-[10px] font-bold ${cls}`}>
-        {days}
+      <span
+        title={tooltip || formatTnaDelayDays(safeDays)}
+        className={`inline-block px-1.5 py-0 rounded border font-mono text-[10px] font-bold whitespace-nowrap ${cls}`}
+      >
+        {formatTnaDelayDays(safeDays)}
       </span>
     );
   };
@@ -578,6 +598,12 @@ export const TNAView: React.FC<TNAViewProps> = ({
                 Order Details &amp; Status
               </th>
               <th
+                colSpan={3}
+                className="px-1 py-0.5 text-center bg-indigo-900 text-indigo-100 border-r border-b border-indigo-700"
+              >
+                Standard Cutting
+              </th>
+              <th
                 colSpan={5}
                 className="px-1 py-0.5 text-center bg-sky-900 text-sky-100 border-r border-b border-sky-700"
               >
@@ -612,7 +638,9 @@ export const TNAView: React.FC<TNAViewProps> = ({
                 const isFiltered = colFilters[col.key] && colFilters[col.key].length > 0;
                 const isSorted = sortConfig && sortConfig.key === col.key;
                 const bgByGroup =
-                  col.group === 'labdip'
+                  col.group === 'std_cutting'
+                    ? 'bg-indigo-950 border-indigo-800'
+                    : col.group === 'labdip'
                     ? 'bg-sky-950 border-sky-800'
                     : col.group === 'fob'
                     ? 'bg-amber-950 border-amber-800'
@@ -630,6 +658,11 @@ export const TNAView: React.FC<TNAViewProps> = ({
                     <div className="flex items-center justify-center gap-0.5">
                       <span className="whitespace-normal break-words leading-tight text-center">
                         {col.label}
+                        {col.group === 'std_cutting' && (
+                          <span className="block text-[8.5px] font-normal text-indigo-200">
+                            Date · Remark
+                          </span>
+                        )}
                       </span>
                       <button
                         type="button"
@@ -657,7 +690,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
           <tbody className="font-sans text-[11px] divide-y divide-slate-200">
             {paginatedRows.length === 0 ? (
               <tr>
-                <td colSpan={30} className="py-12 text-center text-slate-500 bg-white">
+                <td colSpan={TNA_COLUMNS.length + 1} className="py-12 text-center text-slate-500 bg-white">
                   No matching Open orders found in TNA.
                 </td>
               </tr>
@@ -707,6 +740,92 @@ export const TNAView: React.FC<TNAViewProps> = ({
                     </td>
                     <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-slate-50/70">
                       {renderStageBadge(row.orderStatus)}
+                    </td>
+
+                    {/* Standard Cutting: 1) Pant Lot Stand, 2) Sent Date, 3) Received Date (Date + Side Remark Box) */}
+                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-indigo-50/25">
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.stdCuttingPantLotDate)}
+                          onChange={(e) =>
+                            onUpdateField(
+                              row.tnaKey,
+                              row.altKey,
+                              'stdCuttingPantLotDate',
+                              e.target.value ? toTnaStorageDate(e.target.value) : ''
+                            )
+                          }
+                          title="Pant Lot Stand Date"
+                          className="w-[100px] shrink-0 px-1 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800"
+                        />
+                        <input
+                          type="text"
+                          value={m.stdCuttingPantLotRemark}
+                          onChange={(e) =>
+                            onUpdateField(row.tnaKey, row.altKey, 'stdCuttingPantLotRemark', e.target.value)
+                          }
+                          placeholder="Remark..."
+                          title={m.stdCuttingPantLotRemark || 'Pant Lot Stand Remark'}
+                          className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800 placeholder-slate-400"
+                        />
+                      </div>
+                    </td>
+                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-indigo-50/25">
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.stdCuttingSentDate)}
+                          onChange={(e) =>
+                            onUpdateField(
+                              row.tnaKey,
+                              row.altKey,
+                              'stdCuttingSentDate',
+                              e.target.value ? toTnaStorageDate(e.target.value) : ''
+                            )
+                          }
+                          title="Sent Date"
+                          className="w-[100px] shrink-0 px-1 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800"
+                        />
+                        <input
+                          type="text"
+                          value={m.stdCuttingSentRemark}
+                          onChange={(e) =>
+                            onUpdateField(row.tnaKey, row.altKey, 'stdCuttingSentRemark', e.target.value)
+                          }
+                          placeholder="Remark..."
+                          title={m.stdCuttingSentRemark || 'Sent Date Remark'}
+                          className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800 placeholder-slate-400"
+                        />
+                      </div>
+                    </td>
+                    <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-indigo-50/25">
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.stdCuttingReceivedDate)}
+                          onChange={(e) =>
+                            onUpdateField(
+                              row.tnaKey,
+                              row.altKey,
+                              'stdCuttingReceivedDate',
+                              e.target.value ? toTnaStorageDate(e.target.value) : ''
+                            )
+                          }
+                          title="Received Date"
+                          className="w-[100px] shrink-0 px-1 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800"
+                        />
+                        <input
+                          type="text"
+                          value={m.stdCuttingReceivedRemark}
+                          onChange={(e) =>
+                            onUpdateField(row.tnaKey, row.altKey, 'stdCuttingReceivedRemark', e.target.value)
+                          }
+                          placeholder="Remark..."
+                          title={m.stdCuttingReceivedRemark || 'Received Date Remark'}
+                          className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800 placeholder-slate-400"
+                        />
+                      </div>
                     </td>
 
                     {/* Step 1. Lapdip */}
@@ -768,7 +887,15 @@ export const TNAView: React.FC<TNAViewProps> = ({
                       />
                     </td>
                     <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-sky-50/40">
-                      {renderDelayBadge(row.labdipDelayDays)}
+                      {renderDelayBadge(
+                        row.labdipDelayDays,
+                        buildTnaStageDelayTooltip(
+                          'Labdip',
+                          m.labdipCommittedDate,
+                          m.labdipActualDate,
+                          m.labdipApprovalDate
+                        )
+                      )}
                     </td>
 
                     {/* Step 2. FOB */}
@@ -830,7 +957,15 @@ export const TNAView: React.FC<TNAViewProps> = ({
                       />
                     </td>
                     <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-amber-50/40">
-                      {renderDelayBadge(row.fobDelayDays)}
+                      {renderDelayBadge(
+                        row.fobDelayDays,
+                        buildTnaStageDelayTooltip(
+                          'FOB',
+                          m.fobCommittedDate,
+                          m.fobActualDate,
+                          m.fobApprovalDate
+                        )
+                      )}
                     </td>
 
                     {/* Step 3. Dispatch */}
@@ -903,7 +1038,12 @@ export const TNAView: React.FC<TNAViewProps> = ({
                       />
                     </td>
                     <td className="px-1 py-0.5 text-left bg-purple-50/40">
-                      {renderDelayBadge(row.balanceDelayDays)}
+                      {renderDelayBadge(
+                        row.balanceDelayDays,
+                        row.balanceDelayDays !== null
+                          ? `Committed Balance → Actual Dispatch: ${formatTnaDelayDays(row.balanceDelayDays)}`
+                          : undefined
+                      )}
                     </td>
                   </tr>
                 );

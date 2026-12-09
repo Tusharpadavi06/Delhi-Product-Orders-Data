@@ -35,8 +35,10 @@ import {
   buildEnquiryHeaderGroups,
   buildEnquiryHistoryKey,
   colIndexToLetter,
+  fetchLiveEnquiryPayload,
   formatEnquirySheetNote,
   formatEnquiryTimestampNow,
+  getMemoryEnquiryPayload,
   isEnquiryColEditable,
   isEnquiryDateCol,
   isEnquiryFromSep2026Onwards,
@@ -44,6 +46,9 @@ import {
   normalizeEnquiryStatus,
   parseEnquirySheetNote,
   parseEnquiryTimestampMs,
+  readFirebaseEnquiryFastCache,
+  readLocalEnquiryPayload,
+  setMemoryEnquiryPayload,
   toEnquiryHtmlDateValue
 } from '../utils/enquiryUtils';
 
@@ -81,16 +86,8 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
   const webAppUrl = DEFAULT_ENQUIRY_WEBAPP_URL;
 
   const [sheetData, setSheetData] = useState<EnquirySheetPayload>(() => {
-    try {
-      const raw = localStorage.getItem(LOCAL_STORAGE_ENQUIRY_CACHE);
-      if (raw) {
-        const parsed = JSON.parse(raw) as EnquirySheetPayload;
-        if (parsed && Array.isArray(parsed.headerRow1) && Array.isArray(parsed.rows)) {
-          const sep2026Cached = parsed.rows.filter(r => isEnquiryFromSep2026Onwards(r.cells?.[1] || ''));
-          return { ...parsed, rows: sep2026Cached, source: 'cache' };
-        }
-      }
-    } catch {}
+    const cached = readLocalEnquiryPayload();
+    if (cached) return cached;
     return {
       headerRow1: [],
       headerRow2: [],
@@ -213,6 +210,31 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
     };
   }, [firebaseUrl, firebaseSecret]);
 
+  // Helper: Merge any Google Sheet Note Cards (Col O & Col Q) into remarkHistoryMap
+  const mergeSheetNotesIntoHistory = useCallback((rows: EnquirySheetRow[], sheetNotes?: Record<string, string>) => {
+    if (!sheetNotes || Object.keys(sheetNotes).length === 0) return;
+    setRemarkHistoryMap(prev => {
+      let changed = false;
+      const merged = { ...prev };
+      rows.forEach(r => {
+        const enquiryId = r.cells[0] || '';
+        [ENQUIRY_COL_O_INDEX_0, ENQUIRY_COL_Q_INDEX_0].forEach(cIdx => {
+          const rawNote = sheetNotes[`${r.rowIndex}:${cIdx}`];
+          if (!rawNote) return;
+          const parsedEntries = parseEnquirySheetNote(rawNote);
+          if (parsedEntries.length === 0) return;
+          const hKey = buildEnquiryHistoryKey(enquiryId, r.rowIndex, cIdx);
+          const existing = merged[hKey] || [];
+          if (parsedEntries.length > existing.length) {
+            merged[hKey] = parsedEntries;
+            changed = true;
+          }
+        });
+      });
+      return changed ? merged : prev;
+    });
+  }, []);
+
   // Fetch live data from Google Sheet via deployed Web App URL
   const fetchEnquirySheet = useCallback(
     async (silent = false) => {
@@ -227,112 +249,11 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
       }
 
       try {
-        const sep = webAppUrl.includes('?') ? '&' : '?';
-        const fetchUrl = `${webAppUrl}${sep}action=read&sheet=${encodeURIComponent(ENQUIRY_TAB_NAME)}&_cb=${Date.now()}`;
-        const res = await fetch(fetchUrl, { method: 'GET', redirect: 'follow' });
-        const text = await res.text();
-
-        if (text.trim().startsWith('<')) {
-          throw new Error('Unable to read Enquiry Followup sheet. Please verify Apps Script deployment access.');
-        }
-
-        const json = JSON.parse(text);
-        if (!json || json.ok === false) {
-          throw new Error(json?.error || 'Failed to read Enquiry Followup sheet.');
-        }
-
-        const rawRow1: string[] = Array.isArray(json.headers) ? json.headers.map((v: any) => String(v ?? '')) : [];
-        const rawIncomingRows: Array<{ rowIndex: number; cells: string[] }> = Array.isArray(json.rows)
-          ? json.rows.map((r: any) => ({
-              rowIndex: Number(r.rowIndex),
-              cells: Array.isArray(r.cells) ? r.cells.map((v: any) => String(v ?? '')) : []
-            }))
-          : [];
-
-        // Extract Row 2 & Row 3 as proper multi-row headings; actual data starts at Row 4
-        const row2Obj = rawIncomingRows.find(r => r.rowIndex === 2);
-        const row3Obj = rawIncomingRows.find(r => r.rowIndex === 3);
-        const dataIncomingRows = rawIncomingRows.filter(r => r.rowIndex >= 4);
-
-        const colCount = Math.max(
-          rawRow1.length,
-          row2Obj?.cells.length || 0,
-          row3Obj?.cells.length || 0,
-          20
-        );
-
-        const padRow = (arr?: string[]) =>
-          Array.from({ length: colCount }, (_, i) => String(arr?.[i] ?? ''));
-
-        const headerRow1 = padRow(rawRow1);
-        const headerRow2 = padRow(row2Obj?.cells);
-        const headerRow3 = padRow(row3Obj?.cells);
-
-        // Keep only records from Sep 2026 onwards (preserving exact Google Sheet rowIndex for edits)
-        const rows: EnquirySheetRow[] = dataIncomingRows
-          .map(r => ({
-            rowIndex: r.rowIndex,
-            cells: padRow(r.cells)
-          }))
-          .filter(r => isEnquiryFromSep2026Onwards(r.cells[1] || ''));
-
-        const dropdowns: Record<number, string[]> = {};
-        if (json.dropdowns && typeof json.dropdowns === 'object') {
-          Object.entries(json.dropdowns).forEach(([k, v]) => {
-            const idx = Number(k);
-            if (Number.isInteger(idx) && Array.isArray(v)) {
-              dropdowns[idx] = v.map(x => String(x));
-            }
-          });
-        }
-
-        const sheetNotes: Record<string, string> =
-          json.notes && typeof json.notes === 'object' ? json.notes : {};
-
-        // Merge any Google Sheet Note Cards (Col O & Col Q) into remarkHistoryMap
-        if (Object.keys(sheetNotes).length > 0) {
-          setRemarkHistoryMap(prev => {
-            let changed = false;
-            const merged = { ...prev };
-            rows.forEach(r => {
-              const enquiryId = r.cells[0] || '';
-              [ENQUIRY_COL_O_INDEX_0, ENQUIRY_COL_Q_INDEX_0].forEach(cIdx => {
-                const rawNote = sheetNotes[`${r.rowIndex}:${cIdx}`];
-                if (!rawNote) return;
-                const parsedEntries = parseEnquirySheetNote(rawNote);
-                if (parsedEntries.length === 0) return;
-                const hKey = buildEnquiryHistoryKey(enquiryId, r.rowIndex, cIdx);
-                const existing = merged[hKey] || [];
-                if (parsedEntries.length > existing.length) {
-                  merged[hKey] = parsedEntries;
-                  changed = true;
-                }
-              });
-            });
-            return changed ? merged : prev;
-          });
-        }
-
-        const nextPayload: EnquirySheetPayload = {
-          headerRow1,
-          headerRow2,
-          headerRow3,
-          rows,
-          dropdowns,
-          notes: sheetNotes,
-          sheetName: json.sheetName || ENQUIRY_TAB_NAME,
-          lastSyncedAt: new Date().toLocaleTimeString(),
-          source: 'webapp'
-        };
-
+        const nextPayload = await fetchLiveEnquiryPayload(webAppUrl, firebaseUrl, firebaseSecret);
+        mergeSheetNotesIntoHistory(nextPayload.rows, nextPayload.notes);
         setSheetData(nextPayload);
         setErrorMsg(null);
-        onRowCountChange?.(rows.length);
-
-        try {
-          localStorage.setItem(LOCAL_STORAGE_ENQUIRY_CACHE, JSON.stringify(nextPayload));
-          localStorage.setItem(LOCAL_STORAGE_ENQUIRY_COUNT, String(rows.length));
-        } catch {}
+        onRowCountChange?.(nextPayload.rows.length);
       } catch (err: any) {
         if (!silent) {
           setErrorMsg(err?.message || 'Unable to load Enquiry Followup data.');
@@ -341,17 +262,43 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
         if (!silent) setIsLoading(false);
       }
     },
-    [webAppUrl, onRowCountChange]
+    [webAppUrl, firebaseUrl, firebaseSecret, onRowCountChange, mergeSheetNotesIntoHistory]
   );
 
-  // Initial load on tab open + silent background refresh every 45s while tab is active
+  // Instant load from cache/Firebase + silent background refresh every 45s while tab is active
   useEffect(() => {
-    fetchEnquirySheet(false);
+    let cancelled = false;
+    const { payload: memPayload, syncedAtMs } = getMemoryEnquiryPayload();
+    const hasCachedRows = Boolean(memPayload && memPayload.rows.length > 0);
+    const recentlySynced = syncedAtMs > 0 && Date.now() - syncedAtMs < 25000;
+
+    if (!hasCachedRows) {
+      // Brand-new browser/cleared cache: pull fast Firebase snapshot (<300ms) while Apps Script runs in parallel
+      readFirebaseEnquiryFastCache(firebaseUrl, firebaseSecret)
+        .then(fastSnap => {
+          if (cancelled || !fastSnap || fastSnap.rows.length === 0) return;
+          setMemoryEnquiryPayload(fastSnap, false);
+          mergeSheetNotesIntoHistory(fastSnap.rows, fastSnap.notes);
+          setSheetData(prev => (prev.rows.length === 0 ? fastSnap : prev));
+          onRowCountChange?.(fastSnap.rows.length);
+        })
+        .catch(() => {});
+      fetchEnquirySheet(false);
+    } else {
+      onRowCountChange?.(memPayload!.rows.length);
+      if (!recentlySynced) {
+        fetchEnquirySheet(true);
+      }
+    }
+
     const timer = setInterval(() => {
       fetchEnquirySheet(true);
     }, 45000);
-    return () => clearInterval(timer);
-  }, [fetchEnquirySheet]);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [fetchEnquirySheet, firebaseUrl, firebaseSecret, onRowCountChange, mergeSheetNotesIntoHistory]);
 
   // Push edited cells (Cols H-O, P Status, Q-S) to Google Sheet
   const pushCellUpdatesToSheet = useCallback(
@@ -412,9 +359,7 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
               rows: nextRows,
               lastSyncedAt: new Date().toLocaleTimeString()
             };
-            try {
-              localStorage.setItem(LOCAL_STORAGE_ENQUIRY_CACHE, JSON.stringify(updatedPayload));
-            } catch {}
+            setMemoryEnquiryPayload(updatedPayload, true);
             return updatedPayload;
           });
         }

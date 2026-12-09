@@ -337,6 +337,202 @@ export interface EnquirySheetPayload {
   source: 'webapp' | 'cache';
 }
 
+// In-memory cache so switching back and forth to Enquiry Data renders in 0ms without re-parsing or waiting
+let memoryEnquiryPayload: EnquirySheetPayload | null = null;
+let memoryEnquirySyncedAtMs = 0;
+let inFlightEnquiryFetch: Promise<EnquirySheetPayload> | null = null;
+
+export function getMemoryEnquiryPayload(): { payload: EnquirySheetPayload | null; syncedAtMs: number } {
+  return { payload: memoryEnquiryPayload, syncedAtMs: memoryEnquirySyncedAtMs };
+}
+
+export function setMemoryEnquiryPayload(payload: EnquirySheetPayload, markFresh = true): void {
+  memoryEnquiryPayload = payload;
+  if (markFresh) {
+    memoryEnquirySyncedAtMs = Date.now();
+  }
+  try {
+    localStorage.setItem(LOCAL_STORAGE_ENQUIRY_CACHE, JSON.stringify(payload));
+    localStorage.setItem(LOCAL_STORAGE_ENQUIRY_COUNT, String(payload.rows.length));
+  } catch {}
+}
+
+export function readLocalEnquiryPayload(): EnquirySheetPayload | null {
+  if (memoryEnquiryPayload && memoryEnquiryPayload.rows.length > 0) {
+    return memoryEnquiryPayload;
+  }
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_ENQUIRY_CACHE);
+    if (raw) {
+      const parsed = JSON.parse(raw) as EnquirySheetPayload;
+      if (parsed && Array.isArray(parsed.headerRow1) && Array.isArray(parsed.rows)) {
+        const sep2026Cached = parsed.rows.filter(r => isEnquiryFromSep2026Onwards(r.cells?.[1] || ''));
+        const normalized: EnquirySheetPayload = { ...parsed, rows: sep2026Cached, source: 'cache' };
+        memoryEnquiryPayload = normalized;
+        return normalized;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+/** Fast Firebase snapshot fallback (<300ms) for first-time browsers before Apps Script finishes cold-start */
+export async function readFirebaseEnquiryFastCache(
+  firebaseUrl?: string,
+  firebaseSecret?: string
+): Promise<EnquirySheetPayload | null> {
+  const cleanBase = (firebaseUrl || '').trim().replace(/\/+$/, '');
+  if (!cleanBase || !cleanBase.startsWith('http')) return null;
+  const cleanSecret = (firebaseSecret || '').trim();
+  const authQuery = cleanSecret ? `?auth=${encodeURIComponent(cleanSecret)}` : '';
+  try {
+    const res = await fetch(`${cleanBase}/enquiry_fast_cache.json${authQuery}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || typeof data !== 'object' || data.error || !Array.isArray(data.rows)) return null;
+    const rows: EnquirySheetRow[] = data.rows
+      .filter((r: any) => r && typeof r === 'object' && Array.isArray(r.cells))
+      .map((r: any) => ({ rowIndex: Number(r.rowIndex), cells: r.cells.map((c: any) => String(c ?? '')) }))
+      .filter((r: EnquirySheetRow) => isEnquiryFromSep2026Onwards(r.cells[1] || ''));
+    if (rows.length === 0) return null;
+    return {
+      headerRow1: Array.isArray(data.headerRow1) ? data.headerRow1.map((x: any) => String(x ?? '')) : [],
+      headerRow2: Array.isArray(data.headerRow2) ? data.headerRow2.map((x: any) => String(x ?? '')) : [],
+      headerRow3: Array.isArray(data.headerRow3) ? data.headerRow3.map((x: any) => String(x ?? '')) : [],
+      rows,
+      dropdowns: data.dropdowns && typeof data.dropdowns === 'object' ? data.dropdowns : {},
+      notes: data.notes && typeof data.notes === 'object' ? data.notes : {},
+      sheetName: String(data.sheetName || ENQUIRY_TAB_NAME),
+      lastSyncedAt: String(data.lastSyncedAt || ''),
+      source: 'cache'
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function writeFirebaseEnquiryFastCache(
+  payload: EnquirySheetPayload,
+  firebaseUrl?: string,
+  firebaseSecret?: string
+): Promise<void> {
+  const cleanBase = (firebaseUrl || '').trim().replace(/\/+$/, '');
+  if (!cleanBase || !cleanBase.startsWith('http')) return;
+  const cleanSecret = (firebaseSecret || '').trim();
+  const authQuery = cleanSecret ? `?auth=${encodeURIComponent(cleanSecret)}` : '';
+  try {
+    await fetch(`${cleanBase}/enquiry_fast_cache.json${authQuery}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        headerRow1: payload.headerRow1,
+        headerRow2: payload.headerRow2,
+        headerRow3: payload.headerRow3,
+        rows: payload.rows,
+        dropdowns: payload.dropdowns,
+        notes: payload.notes || {},
+        sheetName: payload.sheetName,
+        lastSyncedAt: payload.lastSyncedAt,
+        updatedAt: new Date().toISOString()
+      })
+    });
+  } catch {}
+}
+
+/** Deduplicated live Apps Script fetch (reused by startup background prefetch and EnquiryDataView) */
+export async function fetchLiveEnquiryPayload(
+  webAppUrl: string = DEFAULT_ENQUIRY_WEBAPP_URL,
+  firebaseUrl?: string,
+  firebaseSecret?: string
+): Promise<EnquirySheetPayload> {
+  if (inFlightEnquiryFetch) return inFlightEnquiryFetch;
+
+  inFlightEnquiryFetch = (async () => {
+    const sep = webAppUrl.includes('?') ? '&' : '?';
+    const fetchUrl = `${webAppUrl}${sep}action=read&sheet=${encodeURIComponent(ENQUIRY_TAB_NAME)}&_cb=${Date.now()}`;
+    const res = await fetch(fetchUrl, { method: 'GET', redirect: 'follow' });
+    const text = await res.text();
+
+    if (text.trim().startsWith('<')) {
+      throw new Error('Unable to read Enquiry Followup sheet. Please verify Apps Script deployment access.');
+    }
+
+    const json = JSON.parse(text);
+    if (!json || json.ok === false) {
+      throw new Error(json?.error || 'Failed to read Enquiry Followup sheet.');
+    }
+
+    const rawRow1: string[] = Array.isArray(json.headers) ? json.headers.map((v: any) => String(v ?? '')) : [];
+    const rawIncomingRows: Array<{ rowIndex: number; cells: string[] }> = Array.isArray(json.rows)
+      ? json.rows.map((r: any) => ({
+          rowIndex: Number(r.rowIndex),
+          cells: Array.isArray(r.cells) ? r.cells.map((v: any) => String(v ?? '')) : []
+        }))
+      : [];
+
+    const row2Obj = rawIncomingRows.find(r => r.rowIndex === 2);
+    const row3Obj = rawIncomingRows.find(r => r.rowIndex === 3);
+    const dataIncomingRows = rawIncomingRows.filter(r => r.rowIndex >= 4);
+
+    const colCount = Math.max(
+      rawRow1.length,
+      row2Obj?.cells.length || 0,
+      row3Obj?.cells.length || 0,
+      20
+    );
+
+    const padRow = (arr?: string[]) =>
+      Array.from({ length: colCount }, (_, i) => String(arr?.[i] ?? ''));
+
+    const headerRow1 = padRow(rawRow1);
+    const headerRow2 = padRow(row2Obj?.cells);
+    const headerRow3 = padRow(row3Obj?.cells);
+
+    const rows: EnquirySheetRow[] = dataIncomingRows
+      .map(r => ({
+        rowIndex: r.rowIndex,
+        cells: padRow(r.cells)
+      }))
+      .filter(r => isEnquiryFromSep2026Onwards(r.cells[1] || ''));
+
+    const dropdowns: Record<number, string[]> = {};
+    if (json.dropdowns && typeof json.dropdowns === 'object') {
+      Object.entries(json.dropdowns).forEach(([k, v]) => {
+        const idx = Number(k);
+        if (Number.isInteger(idx) && Array.isArray(v)) {
+          dropdowns[idx] = v.map(x => String(x));
+        }
+      });
+    }
+
+    const sheetNotes: Record<string, string> =
+      json.notes && typeof json.notes === 'object' ? json.notes : {};
+
+    const nextPayload: EnquirySheetPayload = {
+      headerRow1,
+      headerRow2,
+      headerRow3,
+      rows,
+      dropdowns,
+      notes: sheetNotes,
+      sheetName: json.sheetName || ENQUIRY_TAB_NAME,
+      lastSyncedAt: new Date().toLocaleTimeString(),
+      source: 'webapp'
+    };
+
+    setMemoryEnquiryPayload(nextPayload, true);
+    // Update shared fast-cache in Firebase asynchronously (non-blocking)
+    if (firebaseUrl) {
+      writeFirebaseEnquiryFastCache(nextPayload, firebaseUrl, firebaseSecret).catch(() => {});
+    }
+    return nextPayload;
+  })().finally(() => {
+    inFlightEnquiryFetch = null;
+  });
+
+  return inFlightEnquiryFetch;
+}
+
 /**
  * Generates the dedicated Google Apps Script code for Enquiry Followup:
  * - Allows 2-way edits on Cols H-S (including Col P Inquiry Status = 16)

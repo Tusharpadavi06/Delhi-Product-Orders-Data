@@ -5,7 +5,14 @@ import { ProductOrderView, isDateOrTimestampStr, DEFAULT_BRANCH_HEAD_NAME, DEFAU
 import { TNAView, TnaDateFieldKey } from './TNAView';
 import { MercMeetingsView, MercRemarkFieldKey } from './MercMeetingsView';
 import { EnquiryDataView } from './EnquiryDataView';
-import { LOCAL_STORAGE_ENQUIRY_COUNT } from '../utils/enquiryUtils';
+import {
+  DEFAULT_ENQUIRY_WEBAPP_URL,
+  LOCAL_STORAGE_ENQUIRY_COUNT,
+  fetchLiveEnquiryPayload,
+  readFirebaseEnquiryFastCache,
+  readLocalEnquiryPayload,
+  setMemoryEnquiryPayload
+} from '../utils/enquiryUtils';
 import { DispatchLogModal, DispatchLogEntry, DispatchLogModalTarget } from './DispatchLogModal';
 import {
   TNA_SPREADSHEET_ID,
@@ -18,6 +25,7 @@ import {
   buildOpenTnaRows,
   buildAllTnaRowsLookup,
   computeTnaDelayDays,
+  computeTnaStageDelayDays,
   computeTnaOrderStatus,
   emptyTnaManual,
   hasAnyTnaManualData,
@@ -4998,8 +5006,16 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
         deliveryDate,
         orderStatus: computeTnaOrderStatus(manual),
         manual,
-        labdipDelayDays: computeTnaDelayDays(manual.labdipActualDate, manual.labdipApprovalDate),
-        fobDelayDays: computeTnaDelayDays(manual.fobActualDate, manual.fobApprovalDate),
+        labdipDelayDays: computeTnaStageDelayDays(
+          manual.labdipCommittedDate,
+          manual.labdipActualDate,
+          manual.labdipApprovalDate
+        ),
+        fobDelayDays: computeTnaStageDelayDays(
+          manual.fobCommittedDate,
+          manual.fobActualDate,
+          manual.fobApprovalDate
+        ),
         balanceDelayDays: computeTnaDelayDays(manual.committedBalanceDate, manual.actualBalanceDispatchDate)
       });
     });
@@ -5015,6 +5031,12 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
     const cur = normalizeTnaManual(curRaw);
     const sVal = normalizeTnaManual(sheetRaw);
     return {
+      stdCuttingPantLotDate: cur.stdCuttingPantLotDate || sVal.stdCuttingPantLotDate,
+      stdCuttingPantLotRemark: cur.stdCuttingPantLotRemark || sVal.stdCuttingPantLotRemark,
+      stdCuttingSentDate: cur.stdCuttingSentDate || sVal.stdCuttingSentDate,
+      stdCuttingSentRemark: cur.stdCuttingSentRemark || sVal.stdCuttingSentRemark,
+      stdCuttingReceivedDate: cur.stdCuttingReceivedDate || sVal.stdCuttingReceivedDate,
+      stdCuttingReceivedRemark: cur.stdCuttingReceivedRemark || sVal.stdCuttingReceivedRemark,
       labdipCommittedDate: cur.labdipCommittedDate || sVal.labdipCommittedDate,
       labdipActualDate: cur.labdipActualDate || sVal.labdipActualDate,
       labdipRejectionDate: cur.labdipRejectionDate || sVal.labdipRejectionDate,
@@ -5144,8 +5166,16 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
             altKey: sheetRow.altKey,
             manual: mergedManual,
             orderStatus: computeTnaOrderStatus(mergedManual),
-            labdipDelayDays: computeTnaDelayDays(mergedManual.labdipActualDate, mergedManual.labdipApprovalDate),
-            fobDelayDays: computeTnaDelayDays(mergedManual.fobActualDate, mergedManual.fobApprovalDate),
+            labdipDelayDays: computeTnaStageDelayDays(
+              mergedManual.labdipCommittedDate,
+              mergedManual.labdipActualDate,
+              mergedManual.labdipApprovalDate
+            ),
+            fobDelayDays: computeTnaStageDelayDays(
+              mergedManual.fobCommittedDate,
+              mergedManual.fobActualDate,
+              mergedManual.fobApprovalDate
+            ),
             balanceDelayDays: computeTnaDelayDays(mergedManual.committedBalanceDate, mergedManual.actualBalanceDispatchDate)
           });
         } else {
@@ -5159,8 +5189,16 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
             ...sheetRow,
             manual: mergedManual,
             orderStatus: computeTnaOrderStatus(mergedManual),
-            labdipDelayDays: computeTnaDelayDays(mergedManual.labdipActualDate, mergedManual.labdipApprovalDate),
-            fobDelayDays: computeTnaDelayDays(mergedManual.fobActualDate, mergedManual.fobApprovalDate),
+            labdipDelayDays: computeTnaStageDelayDays(
+              mergedManual.labdipCommittedDate,
+              mergedManual.labdipActualDate,
+              mergedManual.labdipApprovalDate
+            ),
+            fobDelayDays: computeTnaStageDelayDays(
+              mergedManual.fobCommittedDate,
+              mergedManual.fobActualDate,
+              mergedManual.fobApprovalDate
+            ),
             balanceDelayDays: computeTnaDelayDays(mergedManual.committedBalanceDate, mergedManual.actualBalanceDispatchDate)
           });
         }
@@ -5226,8 +5264,16 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
               deliveryDate: String(sr.deliveryDate || ''),
               orderStatus: computeTnaOrderStatus(mergedManual),
               manual: mergedManual,
-              labdipDelayDays: computeTnaDelayDays(mergedManual.labdipActualDate, mergedManual.labdipApprovalDate),
-              fobDelayDays: computeTnaDelayDays(mergedManual.fobActualDate, mergedManual.fobApprovalDate),
+              labdipDelayDays: computeTnaStageDelayDays(
+                mergedManual.labdipCommittedDate,
+                mergedManual.labdipActualDate,
+                mergedManual.labdipApprovalDate
+              ),
+              fobDelayDays: computeTnaStageDelayDays(
+                mergedManual.fobCommittedDate,
+                mergedManual.fobActualDate,
+                mergedManual.fobApprovalDate
+              ),
               balanceDelayDays: computeTnaDelayDays(mergedManual.committedBalanceDate, mergedManual.actualBalanceDispatchDate)
             });
           }
@@ -5379,7 +5425,29 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
     const startTimer = setTimeout(() => {
       fetchCentralizedTnaRecords();
       fetchCentralizedMercMeetingsData(false);
-    }, 1500);
+
+      // Background-warm Enquiry Data cache so clicking "Enquiry Data" opens instantaneously
+      const fbUrl = normalizeFirebaseDbUrl(firebaseUrl || DEFAULT_FIREBASE_RTDB_URL);
+      const fbSecret = (firebaseSecret || DEFAULT_FIREBASE_SECRET).trim();
+      const existingLocal = readLocalEnquiryPayload();
+      if (existingLocal && existingLocal.rows.length > 0) {
+        setEnquiryRowCount(existingLocal.rows.length);
+      } else {
+        readFirebaseEnquiryFastCache(fbUrl, fbSecret)
+          .then(fastSnap => {
+            if (fastSnap && fastSnap.rows.length > 0) {
+              setMemoryEnquiryPayload(fastSnap, false);
+              setEnquiryRowCount(fastSnap.rows.length);
+            }
+          })
+          .catch(() => {});
+      }
+      fetchLiveEnquiryPayload(DEFAULT_ENQUIRY_WEBAPP_URL, fbUrl, fbSecret)
+        .then(live => {
+          setEnquiryRowCount(live.rows.length);
+        })
+        .catch(() => {});
+    }, 1200);
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       if (Object.keys(pendingTnaPatchRef.current).length === 0) {
@@ -6330,7 +6398,25 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
         {/* ALWAYS-VISIBLE TOP SHEET TABS BAR (No scrolling down needed to switch tabs!) */}
         <div className="bg-slate-200 border-b border-slate-300 px-2 pt-1.5 pb-0 flex flex-wrap items-center justify-between gap-2 select-none">
           <div className="flex items-center gap-1">
-            {/* Tab 1: Product Order (28-Col Flat Sheet - Shows ALL 6,000+ Total Orders) */}
+            {/* Tab 1: Enquiry Data (Isolated 2-Way Google Sheet: Enquiry Followup) */}
+            <button
+              onClick={() => setActiveSheetTab('enquiry_data')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-t-md transition-colors flex items-center gap-1.5 cursor-pointer ${
+                activeSheetTab === 'enquiry_data'
+                  ? 'bg-white text-violet-900 shadow-2xs border-t-2 border-x border-slate-300 border-t-violet-600 -mb-px'
+                  : 'bg-slate-300/75 text-slate-700 hover:bg-slate-300'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5 text-violet-600" />
+              <span>Enquiry Data</span>
+              {enquiryRowCount > 0 && (
+                <span className="ml-0.5 text-[10px] px-1.5 py-0 rounded-full bg-violet-100 text-violet-800 font-mono font-bold">
+                  {enquiryRowCount.toLocaleString()}
+                </span>
+              )}
+            </button>
+
+            {/* Tab 2: Product Order (28-Col Flat Sheet - Shows ALL 6,000+ Total Orders) */}
             <button
               onClick={() => setActiveSheetTab('product_order')}
               className={`px-3 py-1.5 text-xs font-bold rounded-t-md transition-colors flex items-center gap-1.5 cursor-pointer ${
@@ -6346,7 +6432,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
               </span>
             </button>
 
-            {/* Tab 2: Order Automation */}
+            {/* Tab 3: Order Automation */}
             <button
               onClick={() => {
                 setViewMode('merged');
@@ -6362,25 +6448,6 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
               <span>Order Automation</span>
               <span className="ml-0.5 text-[10px] px-1.5 py-0 rounded-full bg-emerald-100 text-emerald-800 font-mono font-bold">
                 {activeItemsCount.toLocaleString()}
-              </span>
-            </button>
-
-            {/* Tab 3: Closed Orders (Archive) */}
-            <button
-              onClick={() => {
-                setActiveSheetTab('closed');
-                handleRefreshFromFirebaseCloud();
-              }}
-              className={`px-3 py-1.5 text-xs font-bold rounded-t-md transition-colors flex items-center gap-1.5 cursor-pointer ${
-                activeSheetTab === 'closed'
-                  ? 'bg-white text-indigo-900 shadow-2xs border-t-2 border-x border-slate-300 border-t-indigo-600 -mb-px'
-                  : 'bg-slate-300/75 text-slate-700 hover:bg-slate-300'
-              }`}
-            >
-              <Archive className="w-3.5 h-3.5 text-indigo-600" />
-              <span>Closed Orders</span>
-              <span className="ml-0.5 text-[10px] px-1.5 py-0 rounded-full bg-indigo-100 text-indigo-800 font-mono font-bold">
-                {closedItemsCount.toLocaleString()}
               </span>
             </button>
 
@@ -6422,22 +6489,23 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
               </span>
             </button>
 
-            {/* Tab 6: Enquiry Data (Isolated 2-Way Google Sheet: Enquiry Followup) */}
+            {/* Tab 6: Closed Orders (Archive) */}
             <button
-              onClick={() => setActiveSheetTab('enquiry_data')}
+              onClick={() => {
+                setActiveSheetTab('closed');
+                handleRefreshFromFirebaseCloud();
+              }}
               className={`px-3 py-1.5 text-xs font-bold rounded-t-md transition-colors flex items-center gap-1.5 cursor-pointer ${
-                activeSheetTab === 'enquiry_data'
-                  ? 'bg-white text-violet-900 shadow-2xs border-t-2 border-x border-slate-300 border-t-violet-600 -mb-px'
+                activeSheetTab === 'closed'
+                  ? 'bg-white text-indigo-900 shadow-2xs border-t-2 border-x border-slate-300 border-t-indigo-600 -mb-px'
                   : 'bg-slate-300/75 text-slate-700 hover:bg-slate-300'
               }`}
             >
-              <FileText className="w-3.5 h-3.5 text-violet-600" />
-              <span>Enquiry Data</span>
-              {enquiryRowCount > 0 && (
-                <span className="ml-0.5 text-[10px] px-1.5 py-0 rounded-full bg-violet-100 text-violet-800 font-mono font-bold">
-                  {enquiryRowCount.toLocaleString()}
-                </span>
-              )}
+              <Archive className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Closed Orders</span>
+              <span className="ml-0.5 text-[10px] px-1.5 py-0 rounded-full bg-indigo-100 text-indigo-800 font-mono font-bold">
+                {closedItemsCount.toLocaleString()}
+              </span>
             </button>
           </div>
 

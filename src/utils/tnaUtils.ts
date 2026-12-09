@@ -14,6 +14,12 @@ export interface TnaDateHistoryEntry {
 }
 
 export interface TnaManualEntry {
+  stdCuttingPantLotDate: string;     // Standard Cutting: Pant Lot Stand Date
+  stdCuttingPantLotRemark: string;   // Standard Cutting: Pant Lot Stand Remark
+  stdCuttingSentDate: string;        // Standard Cutting: Sent Date
+  stdCuttingSentRemark: string;      // Standard Cutting: Sent Date Remark
+  stdCuttingReceivedDate: string;    // Standard Cutting: Received Date
+  stdCuttingReceivedRemark: string;  // Standard Cutting: Received Date Remark
   labdipCommittedDate: string;       // Col L
   labdipActualDate: string;          // Col M
   labdipRejectionDate: string;       // Col N
@@ -57,13 +63,19 @@ export interface TnaRowItem {
   deliveryDate: string;   // Col J <- Automation Col N
   orderStatus: TnaStageStatus; // Col K (=LET formula)
   manual: TnaManualEntry;
-  labdipDelayDays: number | null;  // Col P (M - O)
-  fobDelayDays: number | null;     // Col U (R - T)
-  balanceDelayDays: number | null; // Col AC (Y - Z)
+  labdipDelayDays: number | null;  // Process delay across Committed -> Actual -> Approval (non-negative)
+  fobDelayDays: number | null;     // Process delay across Committed -> Actual -> Approval (non-negative)
+  balanceDelayDays: number | null; // Committed Balance -> Actual Balance Dispatch (non-negative)
 }
 
 export function emptyTnaManual(): TnaManualEntry {
   return {
+    stdCuttingPantLotDate: '',
+    stdCuttingPantLotRemark: '',
+    stdCuttingSentDate: '',
+    stdCuttingSentRemark: '',
+    stdCuttingReceivedDate: '',
+    stdCuttingReceivedRemark: '',
     labdipCommittedDate: '',
     labdipActualDate: '',
     labdipRejectionDate: '',
@@ -192,6 +204,12 @@ function resolveTnaManualRecord(
   const secondary = normalizeTnaManual(sorted[1]);
 
   return {
+    stdCuttingPantLotDate: primary.stdCuttingPantLotDate || secondary.stdCuttingPantLotDate,
+    stdCuttingPantLotRemark: primary.stdCuttingPantLotRemark || secondary.stdCuttingPantLotRemark,
+    stdCuttingSentDate: primary.stdCuttingSentDate || secondary.stdCuttingSentDate,
+    stdCuttingSentRemark: primary.stdCuttingSentRemark || secondary.stdCuttingSentRemark,
+    stdCuttingReceivedDate: primary.stdCuttingReceivedDate || secondary.stdCuttingReceivedDate,
+    stdCuttingReceivedRemark: primary.stdCuttingReceivedRemark || secondary.stdCuttingReceivedRemark,
     labdipCommittedDate: primary.labdipCommittedDate || secondary.labdipCommittedDate,
     labdipActualDate: primary.labdipActualDate || secondary.labdipActualDate,
     labdipRejectionDate: primary.labdipRejectionDate || secondary.labdipRejectionDate,
@@ -302,12 +320,70 @@ export function toTnaStorageDate(val?: string): string {
   return `${String(p.day).padStart(2, '0')}/${String(p.month).padStart(2, '0')}/${p.year}`;
 }
 
-/** Delay Days = startDate - endDate in days (e.g. M - O, R - T, Y - Z). Returns null if either is blank/invalid */
-export function computeTnaDelayDays(firstDate?: string, secondDate?: string): number | null {
-  const ms1 = parseTnaDateUtcMs(firstDate);
-  const ms2 = parseTnaDateUtcMs(secondDate);
-  if (ms1 === null || ms2 === null) return null;
-  return Math.round((ms1 - ms2) / 86400000);
+/**
+ * Non-negative Delay Days between two dates (endDate - startDate), clamped to >= 0 (never minus).
+ * E.g. Committed 01/12/2026 -> Actual 04/12/2026 = 3 days.
+ */
+export function computeTnaDelayDays(startDate?: string, endDate?: string): number | null {
+  const msStart = parseTnaDateUtcMs(startDate);
+  const msEnd = parseTnaDateUtcMs(endDate);
+  if (msStart === null || msEnd === null) return null;
+  return Math.max(0, Math.round((msEnd - msStart) / 86400000));
+}
+
+/**
+ * Full-process non-negative Delay Days across Committed -> Actual -> Approval dates (Labdip & FOB):
+ * - Committed (01/12) + Actual (04/12) + Approval (10/12) => 9 days (Committed->Actual 3d + Actual->Approval 6d)
+ * - Committed (01/12) + Actual (04/12) only => 3 days
+ * - Committed (01/12) + Approval (10/12) only => 9 days
+ * - Actual (04/12) + Approval (10/12) only => 6 days
+ * Never returns negative values.
+ */
+export function computeTnaStageDelayDays(
+  committedDate?: string,
+  actualDate?: string,
+  approvalDate?: string
+): number | null {
+  const msCommitted = parseTnaDateUtcMs(committedDate);
+  const msActual = parseTnaDateUtcMs(actualDate);
+  const msApproval = parseTnaDateUtcMs(approvalDate);
+
+  const startMs = msCommitted !== null ? msCommitted : msActual;
+  if (startMs === null) return null;
+
+  let endMs: number | null = null;
+  if (msApproval !== null && msActual !== null) {
+    endMs = Math.max(msApproval, msActual);
+  } else if (msApproval !== null) {
+    endMs = msApproval;
+  } else if (msCommitted !== null && msActual !== null) {
+    endMs = msActual;
+  }
+
+  if (endMs === null) return null;
+  return Math.max(0, Math.round((endMs - startMs) / 86400000));
+}
+
+export function formatTnaDelayDays(days: number | null): string {
+  if (days === null) return '';
+  const safe = Math.max(0, Math.round(days));
+  return `${safe} ${safe === 1 ? 'day' : 'days'}`;
+}
+
+export function buildTnaStageDelayTooltip(
+  stageName: string,
+  committedDate?: string,
+  actualDate?: string,
+  approvalDate?: string
+): string {
+  const parts: string[] = [];
+  const cToA = computeTnaDelayDays(committedDate, actualDate);
+  const aToApp = computeTnaDelayDays(actualDate, approvalDate);
+  const total = computeTnaStageDelayDays(committedDate, actualDate, approvalDate);
+  if (cToA !== null) parts.push(`Committed → Actual: ${formatTnaDelayDays(cToA)}`);
+  if (aToApp !== null) parts.push(`Actual → Approval: ${formatTnaDelayDays(aToApp)}`);
+  if (total !== null) parts.push(`Total ${stageName} Delay: ${formatTnaDelayDays(total)}`);
+  return parts.join(' | ');
 }
 
 /**
@@ -381,6 +457,12 @@ export function normalizeTnaManual(raw?: Partial<TnaManualEntry> | null): TnaMan
     });
   }
   return {
+    stdCuttingPantLotDate: String(raw.stdCuttingPantLotDate ?? ''),
+    stdCuttingPantLotRemark: String(raw.stdCuttingPantLotRemark ?? ''),
+    stdCuttingSentDate: String(raw.stdCuttingSentDate ?? ''),
+    stdCuttingSentRemark: String(raw.stdCuttingSentRemark ?? ''),
+    stdCuttingReceivedDate: String(raw.stdCuttingReceivedDate ?? ''),
+    stdCuttingReceivedRemark: String(raw.stdCuttingReceivedRemark ?? ''),
     labdipCommittedDate: String(raw.labdipCommittedDate ?? ''),
     labdipActualDate: String(raw.labdipActualDate ?? ''),
     labdipRejectionDate: String(raw.labdipRejectionDate ?? ''),
@@ -407,6 +489,12 @@ export function normalizeTnaManual(raw?: Partial<TnaManualEntry> | null): TnaMan
 export function hasAnyTnaManualData(m?: TnaManualEntry | null): boolean {
   if (!m || typeof m !== 'object') return false;
   if (
+    m.stdCuttingPantLotDate.trim() ||
+    m.stdCuttingPantLotRemark.trim() ||
+    m.stdCuttingSentDate.trim() ||
+    m.stdCuttingSentRemark.trim() ||
+    m.stdCuttingReceivedDate.trim() ||
+    m.stdCuttingReceivedRemark.trim() ||
     m.labdipCommittedDate.trim() ||
     m.labdipActualDate.trim() ||
     m.labdipRejectionDate.trim() ||
@@ -548,8 +636,16 @@ export function buildAllTnaRowsLookup(
         deliveryDate,
         orderStatus: computeTnaOrderStatus(manual),
         manual,
-        labdipDelayDays: computeTnaDelayDays(manual.labdipActualDate, manual.labdipApprovalDate),
-        fobDelayDays: computeTnaDelayDays(manual.fobActualDate, manual.fobApprovalDate),
+        labdipDelayDays: computeTnaStageDelayDays(
+          manual.labdipCommittedDate,
+          manual.labdipActualDate,
+          manual.labdipApprovalDate
+        ),
+        fobDelayDays: computeTnaStageDelayDays(
+          manual.fobCommittedDate,
+          manual.fobActualDate,
+          manual.fobApprovalDate
+        ),
         balanceDelayDays: computeTnaDelayDays(manual.committedBalanceDate, manual.actualBalanceDispatchDate)
       };
       map.set(tnaKey, rowObj);
@@ -629,8 +725,16 @@ export function buildOpenTnaRows(
         deliveryDate,
         orderStatus: computeTnaOrderStatus(manual),
         manual,
-        labdipDelayDays: computeTnaDelayDays(manual.labdipActualDate, manual.labdipApprovalDate),
-        fobDelayDays: computeTnaDelayDays(manual.fobActualDate, manual.fobApprovalDate),
+        labdipDelayDays: computeTnaStageDelayDays(
+          manual.labdipCommittedDate,
+          manual.labdipActualDate,
+          manual.labdipApprovalDate
+        ),
+        fobDelayDays: computeTnaStageDelayDays(
+          manual.fobCommittedDate,
+          manual.fobActualDate,
+          manual.fobApprovalDate
+        ),
         balanceDelayDays: computeTnaDelayDays(manual.committedBalanceDate, manual.actualBalanceDispatchDate)
       });
     });
