@@ -117,7 +117,13 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'OPEN' | 'CLOSED' | 'BLANK'>('ALL');
   const [colFilters, setColFilters] = useState<Record<number, string>>({}); // C(2), D(3), E(4), G(6)
-  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest'); // Default: New to Old
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>(() => {
+    try {
+      const saved = localStorage.getItem('ginza_fms_order_dir_enquiry_v1');
+      if (saved === 'oldest' || saved === 'newest') return saved;
+    } catch {}
+    return 'newest';
+  }); // Default: New to Old (persisted until user changes)
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
 
@@ -671,7 +677,11 @@ export const EnquiryDataView: React.FC<EnquiryDataViewProps> = ({
             <select
               value={sortOrder}
               onChange={(e) => {
-                setSortOrder(e.target.value as 'newest' | 'oldest');
+                const next = e.target.value as 'newest' | 'oldest';
+                setSortOrder(next);
+                try {
+                  localStorage.setItem('ginza_fms_order_dir_enquiry_v1', next);
+                } catch {}
                 setPage(1);
               }}
               className="text-xs font-semibold text-slate-800 bg-transparent focus:outline-none cursor-pointer"

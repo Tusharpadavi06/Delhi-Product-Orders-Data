@@ -16,7 +16,9 @@ import {
   Pencil,
   Check,
   MessageSquare,
-  User
+  User,
+  Lock,
+  Unlock
 } from 'lucide-react';
 import {
   TnaDateHistoryEntry,
@@ -166,6 +168,20 @@ const TNA_COLUMNS: TnaColDef[] = [
   { key: 'meetingUpdate', label: 'Meeting Update', width: 205, group: 'meeting' }
 ];
 
+const LOCAL_STORAGE_TNA_FREEZE_ORDER_COLS = 'ginza_fms_tna_freeze_order_cols_v1';
+
+const FROZEN_ORDER_LEFT_OFFSETS: Record<string, number> = (() => {
+  const map: Record<string, number> = { '#': 0 };
+  let acc = 34; // '#' column width
+  for (const col of TNA_COLUMNS) {
+    if (col.group === 'order') {
+      map[col.key] = acc;
+      acc += col.width;
+    }
+  }
+  return map;
+})();
+
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December'
@@ -246,9 +262,34 @@ export const TNAView: React.FC<TNAViewProps> = ({
   const [stageFilter, setStageFilter] = useState<string>('ALL');
   const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
   const [sortConfig, setSortConfig] = useState<{ key: TnaColKey; direction: 'asc' | 'desc' } | null>(null);
-  const [orderDirection, setOrderDirection] = useState<'oldest' | 'newest'>('oldest');
+  const [orderDirection, setOrderDirection] = useState<'newest' | 'oldest'>(() => {
+    try {
+      const saved = localStorage.getItem('ginza_fms_order_dir_tna_v1');
+      if (saved === 'oldest' || saved === 'newest') return saved;
+    } catch {}
+    return 'newest';
+  });
   const [activeFilterCol, setActiveFilterCol] = useState<TnaColKey | null>(null);
   const [filterSearch, setFilterSearch] = useState('');
+  const [isOrderColsFrozen, setIsOrderColsFrozen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LOCAL_STORAGE_TNA_FREEZE_ORDER_COLS) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleToggleFreezeOrderCols = () => {
+    setIsOrderColsFrozen(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem(LOCAL_STORAGE_TNA_FREEZE_ORDER_COLS, String(next));
+      } catch {
+        // Ignore storage quota / private mode errors
+      }
+      return next;
+    });
+  };
 
   // Date + Remark History Card modal state
   const [dateCardTarget, setDateCardTarget] = useState<{
@@ -577,21 +618,25 @@ export const TNAView: React.FC<TNAViewProps> = ({
             </select>
           </div>
 
-          {/* Sort Direction: Old to New (Current Series) / New to Old */}
+          {/* Sort Direction: New to Old (Default) / Old to New */}
           <div className="flex items-center gap-1 bg-white px-2 py-1 rounded-md border border-slate-300 shadow-2xs shrink-0">
             <ArrowUpDown className="w-3 h-3 text-teal-600 shrink-0" />
             <span className="text-[11px] font-bold text-slate-600">Order:</span>
             <select
               value={orderDirection}
               onChange={(e) => {
-                setOrderDirection(e.target.value as 'oldest' | 'newest');
+                const next = e.target.value as 'newest' | 'oldest';
+                setOrderDirection(next);
+                try {
+                  localStorage.setItem('ginza_fms_order_dir_tna_v1', next);
+                } catch {}
                 setSortConfig(null);
                 setPage(1);
               }}
               className="text-xs font-semibold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
             >
-              <option value="oldest">Old to New</option>
               <option value="newest">New to Old</option>
+              <option value="oldest">Old to New</option>
             </select>
           </div>
 
@@ -613,6 +658,28 @@ export const TNAView: React.FC<TNAViewProps> = ({
               {syncNotice}
             </span>
           )}
+
+          <button
+            type="button"
+            onClick={handleToggleFreezeOrderCols}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold border rounded-md shadow-2xs cursor-pointer transition-colors ${
+              isOrderColsFrozen
+                ? 'bg-teal-600 text-white border-teal-700 hover:bg-teal-700'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
+            title={
+              isOrderColsFrozen
+                ? 'Unfreeze Order Date to Order Status columns'
+                : 'Freeze Order Date to Order Status columns'
+            }
+          >
+            {isOrderColsFrozen ? (
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <Unlock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            )}
+            <span>{isOrderColsFrozen ? 'Unfreeze Cols' : 'Freeze Cols'}</span>
+          </button>
 
           <button
             type="button"
@@ -644,7 +711,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
       >
         <table
           style={{ width: `${totalTableWidth}px` }}
-          className="table-fixed border-collapse text-xs text-left"
+          className="table-fixed border-separate border-spacing-0 text-xs text-left"
         >
           <colgroup>
             <col style={{ width: '34px' }} />
@@ -653,15 +720,19 @@ export const TNAView: React.FC<TNAViewProps> = ({
             ))}
           </colgroup>
 
-          {/* Compact 2-Row Sticky Heading (No Horizontal Column Freezing) */}
-          <thead className="sticky top-0 z-30 select-none border-b-2 border-slate-800">
+          {/* Compact 2-Row Sticky Heading (Optional Horizontal Freeze for Order Details & Status) */}
+          <thead className="sticky top-0 z-30 select-none">
             {/* Row 1: Group Headers (Compact Height, Center Aligned) */}
             <tr className="text-[10px] font-extrabold leading-tight">
               <th
                 colSpan={12}
-                className="px-1 py-0.5 text-center bg-slate-900 text-slate-100 border-r border-b border-slate-700"
+                className={`px-1 py-0.5 text-center bg-slate-900 text-slate-100 border-b border-slate-700 ${
+                  isOrderColsFrozen
+                    ? 'sticky left-0 z-40 border-r-2 border-r-teal-400 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.28)]'
+                    : 'border-r'
+                }`}
               >
-                Order Details &amp; Status
+                Order Details &amp; Status{isOrderColsFrozen ? ' (Frozen)' : ''}
               </th>
               <th
                 colSpan={2}
@@ -703,12 +774,19 @@ export const TNAView: React.FC<TNAViewProps> = ({
 
             {/* Row 2: Column Names ONLY (No A..AC Letters, Compact Height, Center Aligned) */}
             <tr className="text-[10px] font-bold leading-tight bg-slate-800 text-white">
-              <th className="px-1 py-0.5 text-center border-r border-slate-700 bg-slate-800">
+              <th
+                style={isOrderColsFrozen ? { left: '0px' } : undefined}
+                className={`px-1 py-0.5 text-center border-r border-slate-700 border-b-2 border-b-slate-950 bg-slate-800 ${
+                  isOrderColsFrozen ? 'sticky z-40' : ''
+                }`}
+              >
                 #
               </th>
               {TNA_COLUMNS.map(col => {
                 const isFiltered = colFilters[col.key] && colFilters[col.key].length > 0;
                 const isSorted = sortConfig && sortConfig.key === col.key;
+                const isFrozenCol = isOrderColsFrozen && col.group === 'order';
+                const isFrozenEdge = isFrozenCol && col.key === 'orderStatus';
                 const bgByGroup =
                   col.group === 'std_cutting'
                     ? 'bg-indigo-950 border-indigo-800'
@@ -727,7 +805,18 @@ export const TNAView: React.FC<TNAViewProps> = ({
                 return (
                   <th
                     key={col.key}
-                    className={`px-1 py-0.5 text-center border-r ${bgByGroup} relative align-middle`}
+                    style={
+                      isFrozenCol
+                        ? { left: `${FROZEN_ORDER_LEFT_OFFSETS[col.key] ?? 0}px` }
+                        : undefined
+                    }
+                    className={`px-1 py-0.5 text-center border-b-2 border-b-slate-950 ${bgByGroup} align-middle ${
+                      isFrozenCol ? 'sticky z-40' : 'relative'
+                    } ${
+                      isFrozenEdge
+                        ? 'border-r-2 border-r-teal-400 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.28)]'
+                        : 'border-r'
+                    }`}
                   >
                     <div className="flex items-center justify-center gap-0.5">
                       <span className="whitespace-normal break-words leading-tight text-center">
@@ -756,7 +845,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
           </thead>
 
           {/* Body: ALL Data Cells Left-Aligned */}
-          <tbody className="font-sans text-[11px] divide-y divide-slate-200">
+          <tbody className="font-sans text-[11px] [&_td]:border-b [&_td]:border-b-slate-200">
             {paginatedRows.length === 0 ? (
               <tr>
                 <td colSpan={TNA_COLUMNS.length + 1} className="py-12 text-center text-slate-500 bg-white">
@@ -771,43 +860,95 @@ export const TNAView: React.FC<TNAViewProps> = ({
                   'w-full px-1 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800';
                 const textInputClass =
                   'w-full px-1 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800';
+                const frozenCellCls = isOrderColsFrozen
+                  ? 'sticky z-20 bg-white group-hover:bg-emerald-50'
+                  : '';
+                const frozenStatusCls = isOrderColsFrozen
+                  ? 'sticky z-20 bg-slate-50 group-hover:bg-emerald-50 border-r-2 border-r-slate-400 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]'
+                  : 'border-r border-slate-300 bg-slate-50/70';
+                const frozenStyle = (key: string) =>
+                  isOrderColsFrozen
+                    ? { left: `${FROZEN_ORDER_LEFT_OFFSETS[key] ?? 0}px` }
+                    : undefined;
 
                 return (
-                  <tr key={row.tnaKey} className="hover:bg-emerald-50/40 transition-colors bg-white">
-                    <td className="px-1 py-0.5 text-left font-mono text-[10px] text-slate-500 border-r border-slate-200">
+                  <tr key={row.tnaKey} className="group hover:bg-emerald-50/40 transition-colors bg-white">
+                    <td
+                      style={frozenStyle('#')}
+                      className={`px-1 py-0.5 text-left font-mono text-[10px] text-slate-500 border-r border-slate-200 ${frozenCellCls}`}
+                    >
                       {rowNum}
                     </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 font-mono text-[10px] whitespace-nowrap">
+                    <td
+                      style={frozenStyle('orderDate')}
+                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 font-mono text-[10px] whitespace-nowrap ${frozenCellCls}`}
+                    >
                       {row.orderDate || '—'}
                     </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 font-semibold text-blue-900 truncate" title={row.orderNo}>
+                    <td
+                      style={frozenStyle('orderNo')}
+                      className={`px-1 py-0.5 text-left border-r border-slate-200 font-semibold text-blue-900 truncate ${frozenCellCls}`}
+                      title={row.orderNo}
+                    >
                       {row.orderNo || '—'}
                     </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 font-medium text-slate-900 truncate" title={row.customerName}>
+                    <td
+                      style={frozenStyle('customerName')}
+                      className={`px-1 py-0.5 text-left border-r border-slate-200 font-medium text-slate-900 truncate ${frozenCellCls}`}
+                      title={row.customerName}
+                    >
                       {row.customerName || '—'}
                     </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 text-slate-800 truncate" title={row.itemName}>
+                    <td
+                      style={frozenStyle('itemName')}
+                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-800 truncate ${frozenCellCls}`}
+                      title={row.itemName}
+                    >
                       {row.itemName}
                     </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 truncate" title={row.color}>
+                    <td
+                      style={frozenStyle('color')}
+                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 truncate ${frozenCellCls}`}
+                      title={row.color}
+                    >
                       {row.color || '—'}
                     </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 truncate" title={row.width}>
+                    <td
+                      style={frozenStyle('width')}
+                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 truncate ${frozenCellCls}`}
+                      title={row.width}
+                    >
                       {row.width || '—'}
                     </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 truncate" title={row.unit}>
+                    <td
+                      style={frozenStyle('unit')}
+                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 truncate ${frozenCellCls}`}
+                      title={row.unit}
+                    >
                       {row.unit || '—'}
                     </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 font-mono font-semibold text-slate-800">
+                    <td
+                      style={frozenStyle('qty')}
+                      className={`px-1 py-0.5 text-left border-r border-slate-200 font-mono font-semibold text-slate-800 ${frozenCellCls}`}
+                    >
                       {row.qty}
                     </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 text-slate-600 truncate">
+                    <td
+                      style={frozenStyle('unitOfItem')}
+                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-600 truncate ${frozenCellCls}`}
+                    >
                       {row.unitOfItem || '—'}
                     </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 font-mono text-[10px] text-slate-700 whitespace-nowrap">
+                    <td
+                      style={frozenStyle('deliveryDate')}
+                      className={`px-1 py-0.5 text-left border-r border-slate-200 font-mono text-[10px] text-slate-700 whitespace-nowrap ${frozenCellCls}`}
+                    >
                       {row.deliveryDate || '—'}
                     </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-slate-50/70">
+                    <td
+                      style={frozenStyle('orderStatus')}
+                      className={`px-1 py-0.5 text-left ${frozenStatusCls}`}
+                    >
                       {renderStageBadge(row.orderStatus)}
                     </td>
 

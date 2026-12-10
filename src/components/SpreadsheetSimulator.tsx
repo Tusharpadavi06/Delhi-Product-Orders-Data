@@ -880,7 +880,21 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
   // Month & Year Filter for Order Automation / Closed Orders tabs
   const [automationMonth, setAutomationMonth] = useState<string>('ALL');
   const [automationYear, setAutomationYear] = useState<string>('ALL');
-  const [automationOrderDir, setAutomationOrderDir] = useState<'oldest' | 'newest'>('oldest');
+  const [automationOrderDir, setAutomationOrderDir] = useState<'newest' | 'oldest'>(() => {
+    try {
+      const saved = localStorage.getItem('ginza_fms_order_dir_automation_v1');
+      if (saved === 'oldest' || saved === 'newest') return saved;
+    } catch {}
+    return 'newest';
+  });
+  const [closedOrderDir, setClosedOrderDir] = useState<'newest' | 'oldest'>(() => {
+    try {
+      const saved = localStorage.getItem('ginza_fms_order_dir_closed_v1');
+      if (saved === 'oldest' || saved === 'newest') return saved;
+    } catch {}
+    return 'newest';
+  });
+  const activeOrderDir = activeSheetTab === 'closed' ? closedOrderDir : automationOrderDir;
 
   // View mode: 'merged' (Customer A-E & N-X Vertically Merged) vs 'unmerged' (Flat row-wise)
   const [viewMode, setViewMode] = useState<'merged' | 'unmerged'>('merged');
@@ -4773,7 +4787,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
         if (valA > valB) return sortConfig.direction === 'asc' ? 1 : -1;
         return 0;
       });
-    } else if (automationOrderDir === 'newest') {
+    } else if (activeOrderDir === 'newest') {
       const idxMap = new Map<GroupedOrder, number>();
       result.forEach((ord, idx) => idxMap.set(ord, idx));
       result.sort((a, b) => {
@@ -4793,7 +4807,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
     statusFilter,
     automationMonth,
     automationYear,
-    automationOrderDir,
+    activeOrderDir,
     searchTerm,
     colFilters,
     sortConfig,
@@ -6755,22 +6769,33 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
                 </select>
               </div>
 
-              {/* Sort Direction: Old to New (Current Series) / New to Old */}
+              {/* Sort Direction: New to Old (Default) / Old to New */}
               <div className="flex items-center gap-1 bg-white px-2 py-1 rounded-md border border-slate-300 shadow-2xs shrink-0">
                 <ArrowUpDown className="w-3 h-3 text-emerald-600 shrink-0" />
                 <span className="text-[11px] font-bold text-slate-600">Order:</span>
                 <select
-                  value={automationOrderDir}
+                  value={activeOrderDir}
                   onChange={(e) => {
-                    setAutomationOrderDir(e.target.value as 'oldest' | 'newest');
+                    const next = e.target.value as 'newest' | 'oldest';
+                    if (activeSheetTab === 'closed') {
+                      setClosedOrderDir(next);
+                      try {
+                        localStorage.setItem('ginza_fms_order_dir_closed_v1', next);
+                      } catch {}
+                    } else {
+                      setAutomationOrderDir(next);
+                      try {
+                        localStorage.setItem('ginza_fms_order_dir_automation_v1', next);
+                      } catch {}
+                    }
                     setSortConfig(null);
                     setAutomationPage(1);
                     setSelectedAutoItemIds(new Set());
                   }}
                   className="text-xs font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer pr-1"
                 >
-                  <option value="oldest">Old to New</option>
                   <option value="newest">New to Old</option>
+                  <option value="oldest">Old to New</option>
                 </select>
               </div>
 

@@ -221,7 +221,13 @@ export const ProductOrderView: React.FC<ProductOrderViewProps> = ({
   // Column Filter & Sort State for all 28 columns in Product Order Tab
   const [poColFilters, setPoColFilters] = useState<Record<string, string[]>>({});
   const [poSortConfig, setPoSortConfig] = useState<{ colId: string; direction: 'asc' | 'desc' } | null>(null);
-  const [poOrderDirection, setPoOrderDirection] = useState<'oldest' | 'newest'>('oldest');
+  const [poOrderDirection, setPoOrderDirection] = useState<'newest' | 'oldest'>(() => {
+    try {
+      const saved = localStorage.getItem('ginza_fms_order_dir_product_order_v1');
+      if (saved === 'oldest' || saved === 'newest') return saved;
+    } catch {}
+    return 'newest';
+  });
   const [activePoFilterCol, setActivePoFilterCol] = useState<string | null>(null);
   const [poFilterSearch, setPoFilterSearch] = useState<string>('');
 
@@ -594,21 +600,25 @@ export const ProductOrderView: React.FC<ProductOrderViewProps> = ({
             </select>
           </div>
 
-          {/* Sort Direction: Old to New (Current Series) / New to Old */}
+          {/* Sort Direction: New to Old (Default) / Old to New */}
           <div className="flex items-center gap-1 bg-white px-2 py-1 rounded-lg border border-slate-300 shadow-2xs shrink-0">
             <ArrowUpDown className="w-3 h-3 text-blue-600 shrink-0" />
             <span className="text-[11px] font-bold text-slate-600">Order:</span>
             <select
               value={poOrderDirection}
               onChange={(e) => {
-                setPoOrderDirection(e.target.value as 'oldest' | 'newest');
+                const next = e.target.value as 'newest' | 'oldest';
+                setPoOrderDirection(next);
+                try {
+                  localStorage.setItem('ginza_fms_order_dir_product_order_v1', next);
+                } catch {}
                 setPoSortConfig(null);
                 setCurrentPage(1);
               }}
               className="text-xs font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
             >
-              <option value="oldest">Old to New</option>
               <option value="newest">New to Old</option>
+              <option value="oldest">Old to New</option>
             </select>
           </div>
 
