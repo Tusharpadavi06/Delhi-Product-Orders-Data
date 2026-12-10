@@ -41,6 +41,7 @@ import {
   MercMeetingRow,
   MercRemarkEntry,
   MercThursdaySheetRow,
+  buildMercBaseKey,
   buildMercMeetingData,
   formatMercDateToday,
   formatMercTimestampNow,
@@ -4887,6 +4888,93 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
     [mercMeetingRows]
   );
 
+  // Map every Open TNA row 1:1 to its matching Merc Meetings record so all Meeting Updates & history show live in TNA
+  const tnaMeetingRowByKey = useMemo(() => {
+    const map: Record<string, MercMeetingRow> = {};
+    const byAutoItemId = new Map<string, MercMeetingRow>();
+    const byBaseKey = new Map<string, MercMeetingRow>();
+
+    const shouldPrefer = (incoming: MercMeetingRow, existing?: MercMeetingRow) => {
+      if (!existing) return true;
+      const incHasUpdate = Boolean(incoming.meetingUpdate.trim() || incoming.meetingUpdateHistory.length > 0);
+      const extHasUpdate = Boolean(existing.meetingUpdate.trim() || existing.meetingUpdateHistory.length > 0);
+      if (incHasUpdate && !extHasUpdate) return true;
+      if (!incHasUpdate && extHasUpdate) return false;
+      return incoming.source === 'automation' && existing.source !== 'automation';
+    };
+
+    mercMeetingRows.forEach(mr => {
+      if (mr.automationItemId && shouldPrefer(mr, byAutoItemId.get(mr.automationItemId))) {
+        byAutoItemId.set(mr.automationItemId, mr);
+      }
+      const bKey = buildMercBaseKey(mr.orderNo, mr.customerName, mr.designNo, mr.color, mr.totalQty);
+      if (bKey && shouldPrefer(mr, byBaseKey.get(bKey))) {
+        byBaseKey.set(bKey, mr);
+      }
+    });
+
+    const occ: Record<string, number> = {};
+    openTnaRows.forEach(tnaRow => {
+      // 1. Exact match via automationItemId (covers all CKU/WARP(UDHANA) auto-synced rows + linked Thursday Sheet/Manual rows)
+      if (tnaRow.automationItemId) {
+        const hitById = byAutoItemId.get(tnaRow.automationItemId);
+        if (hitById) {
+          map[tnaRow.tnaKey] = hitById;
+          return;
+        }
+      }
+
+      // 2. Fallback match by Order No + Customer + Item + Color + Qty
+      const baseKey = buildMercBaseKey(
+        tnaRow.orderNo,
+        tnaRow.customerName,
+        tnaRow.itemName,
+        tnaRow.color,
+        tnaRow.qty
+      );
+      const hitByBase = byBaseKey.get(baseKey);
+      if (hitByBase) {
+        map[tnaRow.tnaKey] = hitByBase;
+        return;
+      }
+
+      // 3. Fallback for any other unit in TNA: read/write directly to shared mercRecords + Firebase /merc_meeting_records
+      occ[baseKey] = (occ[baseKey] || 0) + 1;
+      const mercKey = toFirebaseSafeMercKey(`${baseKey}|_${occ[baseKey]}`);
+      const rawSaved =
+        mercRecords[mercKey] ||
+        mercRecords[`${baseKey}|_${occ[baseKey]}`] ||
+        (occ[baseKey] === 1 ? mercRecords[baseKey] : undefined);
+      const saved = normalizeMercManualData(rawSaved);
+
+      map[tnaRow.tnaKey] = {
+        mercKey,
+        source: 'automation',
+        automationOrderKey: tnaRow.orderKey,
+        automationItemId: tnaRow.automationItemId,
+        automationItemWidth: tnaRow.automationItemWidth,
+        orderDate: tnaRow.orderDate,
+        orderNo: tnaRow.orderNo,
+        customerName: tnaRow.customerName,
+        designNo: tnaRow.itemName,
+        color: tnaRow.color,
+        totalQty: tnaRow.qty,
+        rate: 0,
+        dispatchCommitted: tnaRow.deliveryDate,
+        dispatchQty: tnaRow.automationDispatchQty || 0,
+        balanceQty: tnaRow.automationBalanceQty ?? tnaRow.qty,
+        unit: tnaRow.unit,
+        merchantRemark: saved.merchantRemark,
+        meetingUpdate: saved.meetingUpdate,
+        merchantRemarkHistory: saved.merchantRemarkHistory,
+        meetingUpdateHistory: saved.meetingUpdateHistory,
+        orderStatus: 'Open'
+      };
+    });
+
+    return map;
+  }, [openTnaRows, mercMeetingRows, mercRecords]);
+
   // Keep Merc refs and localStorage in sync (debounced to avoid blocking main thread)
   useEffect(() => {
     mercRecordsRef.current = mercRecords;
@@ -5688,6 +5776,54 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
     commitTnaRecordUpdate(tnaKey, altKey, updatedEntry);
   };
 
+  // Handle editing an existing saved Date / Remark entry inside TNA Date & Remark Card
+  const handleEditTnaDateHistoryEntry = (
+    tnaKey: string,
+    altKey: string,
+    field: TnaDateFieldKey,
+    entryId: string,
+    newDate: string,
+    newRemark: string
+  ) => {
+    const nowIso = new Date().toISOString();
+    const curMap = tnaRecordsRef.current;
+    const existing = normalizeTnaManual(curMap[tnaKey] || curMap[altKey]);
+
+    const currentHist: TnaDateHistoryEntry[] =
+      field === 'labdipRejectionDate'
+        ? existing.labdipRejectionHistory || []
+        : field === 'fobRejectionDate'
+        ? existing.fobRejectionHistory || []
+        : existing.stepDateHistory?.[field] || [];
+
+    const cleanDate = String(newDate || '').trim();
+    const cleanRemark = String(newRemark || '').trim();
+    const nextHist = currentHist.map(en =>
+      en.id === entryId ? { ...en, date: cleanDate || en.date, remark: cleanRemark } : en
+    );
+    const nextLatestDate =
+      nextHist.length > 0 ? nextHist[nextHist.length - 1].date : String(existing[field] || '');
+
+    const updatedEntry: TnaManualEntry = {
+      ...existing,
+      [field]: nextLatestDate,
+      updatedAt: nowIso
+    };
+
+    if (field === 'labdipRejectionDate') {
+      updatedEntry.labdipRejectionHistory = nextHist;
+    } else if (field === 'fobRejectionDate') {
+      updatedEntry.fobRejectionHistory = nextHist;
+    } else {
+      updatedEntry.stepDateHistory = {
+        ...(existing.stepDateHistory || {}),
+        [field]: nextHist
+      };
+    }
+
+    commitTnaRecordUpdate(tnaKey, altKey, updatedEntry);
+  };
+
   // ==================== MERC MEETINGS CLOUD SYNC & CRUD HANDLERS ====================
   const patchMercFirebaseNode = async (
     nodePath: string,
@@ -6085,6 +6221,33 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
     persistMercRowRemarkState(row, updated);
   };
 
+  const handleEditMercRemarkEntry = (
+    row: MercMeetingRow,
+    field: MercRemarkFieldKey,
+    entryId: string,
+    newText: string
+  ) => {
+    const cleanText = newText.trim();
+    if (!cleanText) return;
+    const nowIso = new Date().toISOString();
+    const existing = getCurrentMercDataForRow(row);
+    const curHist = field === 'merchantRemark' ? existing.merchantRemarkHistory : existing.meetingUpdateHistory;
+    const nextHist = curHist.map(e => (e.id === entryId ? { ...e, text: cleanText } : e));
+    const nextLatestText = nextHist.length > 0 ? nextHist[nextHist.length - 1].text : cleanText;
+
+    const updated: MercMeetingManualData = {
+      ...existing,
+      [field]: nextLatestText,
+      updatedAt: nowIso
+    };
+    if (field === 'merchantRemark') {
+      updated.merchantRemarkHistory = nextHist;
+    } else {
+      updated.meetingUpdateHistory = nextHist;
+    }
+    persistMercRowRemarkState(row, updated);
+  };
+
   const handleAddMercManualOrder = async (
     orderInput: Omit<MercManualOrder, 'id' | 'createdAt' | 'updatedAt'>
   ) => {
@@ -6456,6 +6619,7 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
               onClick={() => {
                 setActiveSheetTab('tna');
                 fetchCentralizedTnaRecords();
+                fetchCentralizedMercMeetingsData(false);
               }}
               className={`px-3 py-1.5 text-xs font-bold rounded-t-md transition-colors flex items-center gap-1.5 cursor-pointer ${
                 activeSheetTab === 'tna'
@@ -7059,7 +7223,23 @@ export const SpreadsheetSimulator: React.FC<SpreadsheetSimulatorProps> = ({
             tnaRows={openTnaRows}
             onUpdateField={handleUpdateTnaField}
             onSaveDateWithHistory={handleSaveTnaDateWithHistory}
+            onEditDateHistoryEntry={handleEditTnaDateHistoryEntry}
             onDeleteDateHistoryEntry={handleDeleteTnaDateHistoryEntry}
+            meetingRowByTnaKey={tnaMeetingRowByKey}
+            editorName={mercEditorName}
+            setEditorName={setMercEditorName}
+            onUpdateMeetingInline={(mercRow, text, editor) =>
+              handleUpdateMercInlineRemark(mercRow, 'meetingUpdate', text, editor)
+            }
+            onAddMeetingEntry={(mercRow, payload) =>
+              handleAddMercRemarkEntry(mercRow, 'meetingUpdate', payload)
+            }
+            onEditMeetingEntry={(mercRow, entryId, newText) =>
+              handleEditMercRemarkEntry(mercRow, 'meetingUpdate', entryId, newText)
+            }
+            onDeleteMeetingEntry={(mercRow, entryId) =>
+              handleDeleteMercRemarkEntry(mercRow, 'meetingUpdate', entryId)
+            }
             onSyncSheet={handleSyncTnaSheet}
             isSyncing={isSyncingTna}
             syncNotice={tnaSyncNotice}

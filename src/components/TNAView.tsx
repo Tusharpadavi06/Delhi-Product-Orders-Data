@@ -12,7 +12,11 @@ import {
   RotateCcw,
   Plus,
   Trash2,
-  History
+  History,
+  Pencil,
+  Check,
+  MessageSquare,
+  User
 } from 'lucide-react';
 import {
   TnaDateHistoryEntry,
@@ -24,8 +28,11 @@ import {
   toHtmlDateInputValue,
   toTnaStorageDate
 } from '../utils/tnaUtils';
+import { MercMeetingRow, formatMercDateToday } from '../utils/mercMeetingsUtils';
 
 export type TnaDateFieldKey =
+  | 'stdCuttingSentDate'
+  | 'stdCuttingReceivedDate'
   | 'labdipCommittedDate'
   | 'labdipActualDate'
   | 'labdipRejectionDate'
@@ -49,12 +56,27 @@ interface TNAViewProps {
     remark?: string,
     fromCard?: boolean
   ) => void;
+  onEditDateHistoryEntry: (
+    tnaKey: string,
+    altKey: string,
+    field: TnaDateFieldKey,
+    entryId: string,
+    newDate: string,
+    newRemark: string
+  ) => void;
   onDeleteDateHistoryEntry: (
     tnaKey: string,
     altKey: string,
     field: TnaDateFieldKey,
     entryId: string
   ) => void;
+  meetingRowByTnaKey: Record<string, MercMeetingRow>;
+  editorName: string;
+  setEditorName: (name: string) => void;
+  onUpdateMeetingInline: (mercRow: MercMeetingRow, text: string, editor: string) => void;
+  onAddMeetingEntry: (mercRow: MercMeetingRow, payload: { text: string; date: string; editorName: string }) => void;
+  onEditMeetingEntry: (mercRow: MercMeetingRow, entryId: string, newText: string) => void;
+  onDeleteMeetingEntry: (mercRow: MercMeetingRow, entryId: string) => void;
   onSyncSheet: () => void;
   isSyncing: boolean;
   syncNotice: string | null;
@@ -73,7 +95,6 @@ type TnaColKey =
   | 'unitOfItem'
   | 'deliveryDate'
   | 'orderStatus'
-  | 'stdCuttingPantLot'
   | 'stdCuttingSent'
   | 'stdCuttingReceived'
   | 'labdipCommittedDate'
@@ -93,13 +114,14 @@ type TnaColKey =
   | 'actualBalanceDispatchDate'
   | 'balanceDispatchQty'
   | 'orderRemarks'
-  | 'balanceDelayDays';
+  | 'balanceDelayDays'
+  | 'meetingUpdate';
 
 interface TnaColDef {
   key: TnaColKey;
   label: string;
   width: number;
-  group: 'order' | 'std_cutting' | 'labdip' | 'fob' | 'dispatch' | 'balance';
+  group: 'order' | 'std_cutting' | 'labdip' | 'fob' | 'dispatch' | 'balance' | 'meeting';
   isNumeric?: boolean;
 }
 
@@ -115,10 +137,9 @@ const TNA_COLUMNS: TnaColDef[] = [
   { key: 'unitOfItem', label: 'Unit Of Item', width: 62, group: 'order' },
   { key: 'deliveryDate', label: 'Delivery Date', width: 74, group: 'order' },
   { key: 'orderStatus', label: 'Order Status', width: 88, group: 'order' },
-  // Standard Cutting (Date + Remark side-by-side)
-  { key: 'stdCuttingPantLot', label: 'Pant Lot Stand', width: 210, group: 'std_cutting' },
-  { key: 'stdCuttingSent', label: 'Sent Date', width: 210, group: 'std_cutting' },
-  { key: 'stdCuttingReceived', label: 'Received Date', width: 210, group: 'std_cutting' },
+  // Standard Cutting (Sent Date + Received Date with '+' multi-remark card)
+  { key: 'stdCuttingSent', label: 'Sent Date', width: 132, group: 'std_cutting' },
+  { key: 'stdCuttingReceived', label: 'Received Date', width: 132, group: 'std_cutting' },
   // Step 1. Lapdip (L-P)
   { key: 'labdipCommittedDate', label: 'Commited Date', width: 104, group: 'labdip' },
   { key: 'labdipActualDate', label: 'Actual Date', width: 104, group: 'labdip' },
@@ -140,7 +161,9 @@ const TNA_COLUMNS: TnaColDef[] = [
   { key: 'actualBalanceDispatchDate', label: 'Actual balance dispatch Date', width: 104, group: 'balance' },
   { key: 'balanceDispatchQty', label: 'Dispatch qty', width: 58, group: 'balance', isNumeric: true },
   { key: 'orderRemarks', label: 'Order Remarks', width: 110, group: 'balance' },
-  { key: 'balanceDelayDays', label: 'Delay Days', width: 76, group: 'balance', isNumeric: true }
+  { key: 'balanceDelayDays', label: 'Delay Days', width: 76, group: 'balance', isNumeric: true },
+  // Meeting Update (Synced live with Merc Meetings)
+  { key: 'meetingUpdate', label: 'Meeting Update', width: 205, group: 'meeting' }
 ];
 
 const MONTH_NAMES = [
@@ -148,7 +171,11 @@ const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December'
 ];
 
-function getTnaCellDisplayValue(row: TnaRowItem, colKey: TnaColKey): string {
+function getTnaCellDisplayValue(
+  row: TnaRowItem,
+  colKey: TnaColKey,
+  meetingRowByTnaKey?: Record<string, MercMeetingRow>
+): string {
   switch (colKey) {
     case 'orderDate': return row.orderDate || '';
     case 'orderNo': return row.orderNo || '';
@@ -161,20 +188,27 @@ function getTnaCellDisplayValue(row: TnaRowItem, colKey: TnaColKey): string {
     case 'unitOfItem': return row.unitOfItem || '';
     case 'deliveryDate': return row.deliveryDate || '';
     case 'orderStatus': return row.orderStatus || '';
-    case 'stdCuttingPantLot':
-      return [row.manual.stdCuttingPantLotDate, row.manual.stdCuttingPantLotRemark].filter(Boolean).join(' - ');
-    case 'stdCuttingSent':
-      return [row.manual.stdCuttingSentDate, row.manual.stdCuttingSentRemark].filter(Boolean).join(' - ');
-    case 'stdCuttingReceived':
-      return [row.manual.stdCuttingReceivedDate, row.manual.stdCuttingReceivedRemark].filter(Boolean).join(' - ');
+    case 'stdCuttingSent': {
+      const hist = row.manual.stepDateHistory?.stdCuttingSentDate || [];
+      const latestRem = hist.length > 0 ? hist[hist.length - 1].remark : row.manual.stdCuttingSentRemark;
+      return [row.manual.stdCuttingSentDate, latestRem].filter(Boolean).join(' - ');
+    }
+    case 'stdCuttingReceived': {
+      const hist = row.manual.stepDateHistory?.stdCuttingReceivedDate || [];
+      const latestRem = hist.length > 0 ? hist[hist.length - 1].remark : row.manual.stdCuttingReceivedRemark;
+      return [row.manual.stdCuttingReceivedDate, latestRem].filter(Boolean).join(' - ');
+    }
     case 'labdipDelayDays': return formatTnaDelayDays(row.labdipDelayDays);
     case 'fobDelayDays': return formatTnaDelayDays(row.fobDelayDays);
     case 'balanceDelayDays': return formatTnaDelayDays(row.balanceDelayDays);
+    case 'meetingUpdate': return meetingRowByTnaKey?.[row.tnaKey]?.meetingUpdate || '';
     default: return String(row.manual[colKey as keyof TnaManualEntry] ?? '');
   }
 }
 
 const STEP_DATE_FIELDS: { key: TnaDateFieldKey; label: string }[] = [
+  { key: 'stdCuttingSentDate', label: 'Standard Cutting · Sent Date' },
+  { key: 'stdCuttingReceivedDate', label: 'Standard Cutting · Received Date' },
   { key: 'labdipRejectionDate', label: 'Step 1 · Labdip Rejection Date' },
   { key: 'labdipCommittedDate', label: 'Step 1 · Labdip Commited Date' },
   { key: 'labdipActualDate', label: 'Step 1 · Labdip Actual Date' },
@@ -192,7 +226,15 @@ export const TNAView: React.FC<TNAViewProps> = ({
   tnaRows,
   onUpdateField,
   onSaveDateWithHistory,
+  onEditDateHistoryEntry,
   onDeleteDateHistoryEntry,
+  meetingRowByTnaKey,
+  editorName,
+  setEditorName,
+  onUpdateMeetingInline,
+  onAddMeetingEntry,
+  onEditMeetingEntry,
+  onDeleteMeetingEntry,
   onSyncSheet,
   isSyncing,
   syncNotice,
@@ -217,6 +259,17 @@ export const TNAView: React.FC<TNAViewProps> = ({
   const [cardDateInput, setCardDateInput] = useState<string>('');
   const [cardRemarkInput, setCardRemarkInput] = useState<string>('');
   const [cardViewMode, setCardViewMode] = useState<'field' | 'all_steps'>('field');
+  const [editingDateEntryId, setEditingDateEntryId] = useState<string | null>(null);
+  const [editingDateVal, setEditingDateVal] = useState<string>('');
+  const [editingRemarkVal, setEditingRemarkVal] = useState<string>('');
+
+  // Meeting Update inline drafts & Card Modal state
+  const [meetingDrafts, setMeetingDrafts] = useState<Record<string, string>>({});
+  const [meetingCardTnaKey, setMeetingCardTnaKey] = useState<string | null>(null);
+  const [meetingNewText, setMeetingNewText] = useState<string>('');
+  const [meetingNewDate, setMeetingNewDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [editingMeetingEntryId, setEditingMeetingEntryId] = useState<string | null>(null);
+  const [editingMeetingEntryText, setEditingMeetingEntryText] = useState<string>('');
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(50);
@@ -262,6 +315,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
       }
 
       if (q) {
+        const linkedMeet = meetingRowByTnaKey[row.tnaKey];
         const hit =
           row.orderNo.toLowerCase().includes(q) ||
           row.customerName.toLowerCase().includes(q) ||
@@ -269,14 +323,15 @@ export const TNAView: React.FC<TNAViewProps> = ({
           row.color.toLowerCase().includes(q) ||
           row.unit.toLowerCase().includes(q) ||
           row.manual.orderRemarks.toLowerCase().includes(q) ||
-          row.manual.stdCuttingPantLotRemark.toLowerCase().includes(q) ||
           row.manual.stdCuttingSentRemark.toLowerCase().includes(q) ||
-          row.manual.stdCuttingReceivedRemark.toLowerCase().includes(q);
+          row.manual.stdCuttingReceivedRemark.toLowerCase().includes(q) ||
+          (linkedMeet?.meetingUpdate || '').toLowerCase().includes(q) ||
+          (linkedMeet?.meetingUpdateHistory || []).some(h => h.text.toLowerCase().includes(q));
         if (!hit) return false;
       }
 
       for (const [colKey, selectedVals] of activeFilterEntries) {
-        const val = getTnaCellDisplayValue(row, colKey as TnaColKey) || '(Blank)';
+        const val = getTnaCellDisplayValue(row, colKey as TnaColKey, meetingRowByTnaKey) || '(Blank)';
         if (!selectedVals.includes(val)) return false;
       }
 
@@ -286,8 +341,8 @@ export const TNAView: React.FC<TNAViewProps> = ({
     if (sortConfig) {
       const colDef = TNA_COLUMNS.find(c => c.key === sortConfig.key);
       list = [...list].sort((a, b) => {
-        const va = getTnaCellDisplayValue(a, sortConfig.key);
-        const vb = getTnaCellDisplayValue(b, sortConfig.key);
+        const va = getTnaCellDisplayValue(a, sortConfig.key, meetingRowByTnaKey);
+        const vb = getTnaCellDisplayValue(b, sortConfig.key, meetingRowByTnaKey);
         if (colDef?.isNumeric) {
           const na = parseFloat(va) || 0;
           const nb = parseFloat(vb) || 0;
@@ -310,7 +365,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
     }
 
     return list;
-  }, [tnaRows, searchTerm, monthFilter, yearFilter, stageFilter, colFilters, sortConfig, orderDirection]);
+  }, [tnaRows, searchTerm, monthFilter, yearFilter, stageFilter, colFilters, sortConfig, orderDirection, meetingRowByTnaKey]);
 
   const totalPages = Math.max(1, pageSize === 0 ? 1 : Math.ceil(filteredRows.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -324,7 +379,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
   const getUniqueValuesForCol = (colKey: TnaColKey): string[] => {
     const set = new Set<string>();
     tnaRows.forEach(r => {
-      const val = getTnaCellDisplayValue(r, colKey) || '(Blank)';
+      const val = getTnaCellDisplayValue(r, colKey, meetingRowByTnaKey) || '(Blank)';
       set.add(val);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
@@ -357,7 +412,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
     const lines = [
       headers.map(escapeCsv).join(','),
       ...filteredRows.map(row =>
-        TNA_COLUMNS.map(col => escapeCsv(getTnaCellDisplayValue(row, col.key))).join(',')
+        TNA_COLUMNS.map(col => escapeCsv(getTnaCellDisplayValue(row, col.key, meetingRowByTnaKey))).join(',')
       )
     ];
     const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
@@ -386,12 +441,23 @@ export const TNAView: React.FC<TNAViewProps> = ({
     setCardDateInput(toHtmlDateInputValue(currentFieldVal) || new Date().toISOString().slice(0, 10));
     setCardRemarkInput('');
     setCardViewMode('field');
+    setEditingDateEntryId(null);
   };
 
   const activeCardRow = useMemo(() => {
     if (!dateCardTarget) return null;
     return tnaRows.find(r => r.tnaKey === dateCardTarget.tnaKey) || null;
   }, [dateCardTarget, tnaRows]);
+
+  const activeMeetingTnaRow = useMemo(() => {
+    if (!meetingCardTnaKey) return null;
+    return tnaRows.find(r => r.tnaKey === meetingCardTnaKey) || null;
+  }, [meetingCardTnaKey, tnaRows]);
+
+  const activeMeetingMercRow = useMemo(() => {
+    if (!meetingCardTnaKey) return null;
+    return meetingRowByTnaKey[meetingCardTnaKey] || null;
+  }, [meetingCardTnaKey, meetingRowByTnaKey]);
 
   const getHistoryForField = (m: TnaManualEntry, field: TnaDateFieldKey): TnaDateHistoryEntry[] => {
     if (field === 'labdipRejectionDate') return m.labdipRejectionHistory || [];
@@ -598,7 +664,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
                 Order Details &amp; Status
               </th>
               <th
-                colSpan={3}
+                colSpan={2}
                 className="px-1 py-0.5 text-center bg-indigo-900 text-indigo-100 border-r border-b border-indigo-700"
               >
                 Standard Cutting
@@ -623,9 +689,15 @@ export const TNAView: React.FC<TNAViewProps> = ({
               </th>
               <th
                 colSpan={6}
-                className="px-1 py-0.5 text-center bg-purple-900 text-purple-100 border-b border-purple-700"
+                className="px-1 py-0.5 text-center bg-purple-900 text-purple-100 border-r border-b border-purple-700"
               >
                 Step 4. Balance fabric ( If goods pending )
+              </th>
+              <th
+                colSpan={1}
+                className="px-1 py-0.5 text-center bg-cyan-900 text-cyan-100 border-b border-cyan-700"
+              >
+                Meeting
               </th>
             </tr>
 
@@ -648,6 +720,8 @@ export const TNAView: React.FC<TNAViewProps> = ({
                     ? 'bg-emerald-950 border-emerald-800'
                     : col.group === 'balance'
                     ? 'bg-purple-950 border-purple-800'
+                    : col.group === 'meeting'
+                    ? 'bg-cyan-950 border-cyan-800'
                     : 'bg-slate-800 border-slate-700';
 
                 return (
@@ -658,11 +732,6 @@ export const TNAView: React.FC<TNAViewProps> = ({
                     <div className="flex items-center justify-center gap-0.5">
                       <span className="whitespace-normal break-words leading-tight text-center">
                         {col.label}
-                        {col.group === 'std_cutting' && (
-                          <span className="block text-[8.5px] font-normal text-indigo-200">
-                            Date · Remark
-                          </span>
-                        )}
                       </span>
                       <button
                         type="button"
@@ -742,90 +811,82 @@ export const TNAView: React.FC<TNAViewProps> = ({
                       {renderStageBadge(row.orderStatus)}
                     </td>
 
-                    {/* Standard Cutting: 1) Pant Lot Stand, 2) Sent Date, 3) Received Date (Date + Side Remark Box) */}
+                    {/* Standard Cutting: Sent Date & Received Date (Date picker + '+' button for multiple editable remarks) */}
                     <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-indigo-50/25">
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="date"
-                          value={toHtmlDateInputValue(m.stdCuttingPantLotDate)}
-                          onChange={(e) =>
-                            onUpdateField(
-                              row.tnaKey,
-                              row.altKey,
-                              'stdCuttingPantLotDate',
-                              e.target.value ? toTnaStorageDate(e.target.value) : ''
-                            )
-                          }
-                          title="Pant Lot Stand Date"
-                          className="w-[100px] shrink-0 px-1 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800"
-                        />
-                        <input
-                          type="text"
-                          value={m.stdCuttingPantLotRemark}
-                          onChange={(e) =>
-                            onUpdateField(row.tnaKey, row.altKey, 'stdCuttingPantLotRemark', e.target.value)
-                          }
-                          placeholder="Remark..."
-                          title={m.stdCuttingPantLotRemark || 'Pant Lot Stand Remark'}
-                          className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800 placeholder-slate-400"
-                        />
-                      </div>
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-indigo-50/25">
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="date"
-                          value={toHtmlDateInputValue(m.stdCuttingSentDate)}
-                          onChange={(e) =>
-                            onUpdateField(
-                              row.tnaKey,
-                              row.altKey,
-                              'stdCuttingSentDate',
-                              e.target.value ? toTnaStorageDate(e.target.value) : ''
-                            )
-                          }
-                          title="Sent Date"
-                          className="w-[100px] shrink-0 px-1 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800"
-                        />
-                        <input
-                          type="text"
-                          value={m.stdCuttingSentRemark}
-                          onChange={(e) =>
-                            onUpdateField(row.tnaKey, row.altKey, 'stdCuttingSentRemark', e.target.value)
-                          }
-                          placeholder="Remark..."
-                          title={m.stdCuttingSentRemark || 'Sent Date Remark'}
-                          className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800 placeholder-slate-400"
-                        />
-                      </div>
+                      {(() => {
+                        const sentHist = m.stepDateHistory?.stdCuttingSentDate || [];
+                        const latestSentRemark =
+                          sentHist.length > 0
+                            ? sentHist[sentHist.length - 1].remark
+                            : m.stdCuttingSentRemark || '';
+                        const sentBadgeCount =
+                          sentHist.length > 0 ? sentHist.length : m.stdCuttingSentRemark.trim() ? 1 : 0;
+                        return (
+                          <div className="flex items-center gap-0.5">
+                            <input
+                              type="date"
+                              value={toHtmlDateInputValue(m.stdCuttingSentDate)}
+                              onChange={(e) => handleDateChange(row, 'stdCuttingSentDate', e.target.value)}
+                              className={`${dateInputClass} flex-1 min-w-0`}
+                              title={
+                                latestSentRemark
+                                  ? `Latest Remark: ${latestSentRemark} (${sentBadgeCount} saved)`
+                                  : 'Standard Cutting Sent Date'
+                              }
+                            />
+                            <button
+                              type="button"
+                              onClick={() => openDateRemarkCard(row, 'stdCuttingSentDate')}
+                              className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[10px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
+                                sentBadgeCount > 0
+                                  ? 'bg-indigo-600 text-white border-indigo-700 hover:bg-indigo-700'
+                                  : 'bg-indigo-100 text-indigo-800 border-indigo-300 hover:bg-indigo-200'
+                              }`}
+                              title="Add / Edit Sent Date Remarks & History"
+                            >
+                              {sentBadgeCount > 0 ? `+${sentBadgeCount}` : '+'}
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-indigo-50/25">
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="date"
-                          value={toHtmlDateInputValue(m.stdCuttingReceivedDate)}
-                          onChange={(e) =>
-                            onUpdateField(
-                              row.tnaKey,
-                              row.altKey,
-                              'stdCuttingReceivedDate',
-                              e.target.value ? toTnaStorageDate(e.target.value) : ''
-                            )
-                          }
-                          title="Received Date"
-                          className="w-[100px] shrink-0 px-1 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800"
-                        />
-                        <input
-                          type="text"
-                          value={m.stdCuttingReceivedRemark}
-                          onChange={(e) =>
-                            onUpdateField(row.tnaKey, row.altKey, 'stdCuttingReceivedRemark', e.target.value)
-                          }
-                          placeholder="Remark..."
-                          title={m.stdCuttingReceivedRemark || 'Received Date Remark'}
-                          className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800 placeholder-slate-400"
-                        />
-                      </div>
+                      {(() => {
+                        const recHist = m.stepDateHistory?.stdCuttingReceivedDate || [];
+                        const latestRecRemark =
+                          recHist.length > 0
+                            ? recHist[recHist.length - 1].remark
+                            : m.stdCuttingReceivedRemark || '';
+                        const recBadgeCount =
+                          recHist.length > 0 ? recHist.length : m.stdCuttingReceivedRemark.trim() ? 1 : 0;
+                        return (
+                          <div className="flex items-center gap-0.5">
+                            <input
+                              type="date"
+                              value={toHtmlDateInputValue(m.stdCuttingReceivedDate)}
+                              onChange={(e) => handleDateChange(row, 'stdCuttingReceivedDate', e.target.value)}
+                              className={`${dateInputClass} flex-1 min-w-0`}
+                              title={
+                                latestRecRemark
+                                  ? `Latest Remark: ${latestRecRemark} (${recBadgeCount} saved)`
+                                  : 'Standard Cutting Received Date'
+                              }
+                            />
+                            <button
+                              type="button"
+                              onClick={() => openDateRemarkCard(row, 'stdCuttingReceivedDate')}
+                              className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[10px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
+                                recBadgeCount > 0
+                                  ? 'bg-indigo-600 text-white border-indigo-700 hover:bg-indigo-700'
+                                  : 'bg-indigo-100 text-indigo-800 border-indigo-300 hover:bg-indigo-200'
+                              }`}
+                              title="Add / Edit Received Date Remarks & History"
+                            >
+                              {recBadgeCount > 0 ? `+${recBadgeCount}` : '+'}
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     {/* Step 1. Lapdip */}
@@ -1037,13 +1098,80 @@ export const TNAView: React.FC<TNAViewProps> = ({
                         className={textInputClass}
                       />
                     </td>
-                    <td className="px-1 py-0.5 text-left bg-purple-50/40">
+                    <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-purple-50/40">
                       {renderDelayBadge(
                         row.balanceDelayDays,
                         row.balanceDelayDays !== null
                           ? `Committed Balance → Actual Dispatch: ${formatTnaDelayDays(row.balanceDelayDays)}`
                           : undefined
                       )}
+                    </td>
+
+                    {/* Meeting Update (Synced 2-way with Merc Meetings + Firebase) */}
+                    <td className="px-1 py-0.5 text-left bg-cyan-50/25">
+                      {(() => {
+                        const mercRow = meetingRowByTnaKey[row.tnaKey];
+                        if (!mercRow) return <span className="text-slate-300 text-[10px]">—</span>;
+                        const meetHist = mercRow.meetingUpdateHistory || [];
+                        const latestMeet = meetHist.length > 0 ? meetHist[meetHist.length - 1] : null;
+                        const draftVal = meetingDrafts[row.tnaKey] ?? mercRow.meetingUpdate;
+                        return (
+                          <div>
+                            <div className="flex items-center gap-0.5">
+                              <input
+                                type="text"
+                                value={draftVal}
+                                onChange={(e) =>
+                                  setMeetingDrafts(prev => ({ ...prev, [row.tnaKey]: e.target.value }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                                }}
+                                onBlur={() => {
+                                  const nextText = (meetingDrafts[row.tnaKey] ?? mercRow.meetingUpdate).trim();
+                                  if (nextText !== mercRow.meetingUpdate.trim()) {
+                                    onUpdateMeetingInline(mercRow, nextText, editorName.trim() || 'User');
+                                  }
+                                  setMeetingDrafts(prev => {
+                                    const copy = { ...prev };
+                                    delete copy[row.tnaKey];
+                                    return copy;
+                                  });
+                                }}
+                                placeholder="Meeting update..."
+                                title={
+                                  latestMeet
+                                    ? `Last by ${latestMeet.editorName} (${latestMeet.timestamp}) — Click + for all ${meetHist.length} updates`
+                                    : mercRow.meetingUpdate || 'Type Meeting Update or click + for history'
+                                }
+                                className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] bg-white border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-cyan-500 text-slate-900 placeholder-slate-400"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMeetingCardTnaKey(row.tnaKey);
+                                  setMeetingNewText('');
+                                  setMeetingNewDate(new Date().toISOString().slice(0, 10));
+                                  setEditingMeetingEntryId(null);
+                                }}
+                                className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[9.5px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
+                                  meetHist.length > 0
+                                    ? 'bg-cyan-700 text-white border-cyan-800 hover:bg-cyan-800'
+                                    : 'bg-cyan-100 text-cyan-900 border-cyan-300 hover:bg-cyan-200'
+                                }`}
+                                title="Add / Edit Meeting Updates & View Full Log"
+                              >
+                                {meetHist.length > 0 ? `+${meetHist.length}` : '+'}
+                              </button>
+                            </div>
+                            {latestMeet && (
+                              <div className="text-[8.5px] text-slate-500 truncate mt-0.5 font-mono tabular-nums max-w-[190px]">
+                                {latestMeet.editorName} · {latestMeet.timestamp}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                   </tr>
                 );
@@ -1300,10 +1428,16 @@ export const TNAView: React.FC<TNAViewProps> = ({
                   </div>
                   {(() => {
                     const list = getHistoryForField(activeCardRow.manual, dateCardTarget.field);
-                    if (list.length === 0) {
+                    const legacyStdRemark =
+                      dateCardTarget.field === 'stdCuttingSentDate'
+                        ? activeCardRow.manual.stdCuttingSentRemark.trim()
+                        : dateCardTarget.field === 'stdCuttingReceivedDate'
+                        ? activeCardRow.manual.stdCuttingReceivedRemark.trim()
+                        : '';
+                    if (list.length === 0 && !legacyStdRemark) {
                       return (
                         <div className="p-4 text-center text-slate-400 bg-slate-50 rounded-lg border border-dashed border-slate-200">
-                          Abhi tak koi old date / remark save nahi hai. Upar se naya Date aur Remark add karein.
+                          No remarks or date updates saved yet. Add a Date &amp; Remark above.
                         </div>
                       );
                     }
@@ -1311,6 +1445,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
                       <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
                         {[...list].reverse().map((entry, revIdx) => {
                           const isCurrent = revIdx === 0 && entry.date === String(activeCardRow.manual[dateCardTarget.field] || '');
+                          const isEditingThis = editingDateEntryId === entry.id;
                           return (
                             <div
                               key={entry.id}
@@ -1320,45 +1455,113 @@ export const TNAView: React.FC<TNAViewProps> = ({
                                   : 'bg-slate-50 border-slate-200'
                               }`}
                             >
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-mono font-bold text-slate-900 bg-white px-1.5 py-0.5 rounded border border-slate-300">
-                                    {entry.date}
-                                  </span>
-                                  {isCurrent ? (
-                                    <span className="text-[10px] px-1.5 py-0 rounded bg-emerald-600 text-white font-bold">
-                                      Current (Shown)
-                                    </span>
-                                  ) : (
-                                    <span className="text-[10px] px-1.5 py-0 rounded bg-slate-200 text-slate-700 font-semibold">
-                                      Old Date #{list.length - revIdx}
-                                    </span>
-                                  )}
+                              {isEditingThis ? (
+                                <div className="flex-1 min-w-0 space-y-1.5">
+                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                                    <input
+                                      type="date"
+                                      value={editingDateVal}
+                                      onChange={(e) => setEditingDateVal(e.target.value)}
+                                      className="px-2 py-1 bg-white border border-sky-400 rounded text-[11px] text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={editingRemarkVal}
+                                      onChange={(e) => setEditingRemarkVal(e.target.value)}
+                                      placeholder="Edit remark..."
+                                      className="sm:col-span-2 px-2 py-1 bg-white border border-sky-400 rounded text-[11px] text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                                    />
+                                  </div>
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingDateEntryId(null)}
+                                      className="px-2 py-0.5 text-[10px] font-semibold bg-white border border-slate-300 text-slate-600 rounded hover:bg-slate-100 cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onEditDateHistoryEntry(
+                                          activeCardRow.tnaKey,
+                                          activeCardRow.altKey,
+                                          dateCardTarget.field,
+                                          entry.id,
+                                          editingDateVal ? toTnaStorageDate(editingDateVal) : entry.date,
+                                          editingRemarkVal
+                                        );
+                                        setEditingDateEntryId(null);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer"
+                                    >
+                                      <Check className="w-3 h-3" /> Save
+                                    </button>
+                                  </div>
                                 </div>
-                                {entry.remark ? (
-                                  <p className="text-slate-700 break-words pt-0.5">{entry.remark}</p>
-                                ) : (
-                                  <p className="text-slate-400 italic pt-0.5">No remark added</p>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onDeleteDateHistoryEntry(
-                                    activeCardRow.tnaKey,
-                                    activeCardRow.altKey,
-                                    dateCardTarget.field,
-                                    entry.id
-                                  )
-                                }
-                                className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
-                                title="Delete this history entry"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              ) : (
+                                <>
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-mono font-bold text-slate-900 bg-white px-1.5 py-0.5 rounded border border-slate-300">
+                                        {entry.date}
+                                      </span>
+                                      {isCurrent ? (
+                                        <span className="text-[10px] px-1.5 py-0 rounded bg-emerald-600 text-white font-bold">
+                                          Current (Shown)
+                                        </span>
+                                      ) : (
+                                        <span className="text-[10px] px-1.5 py-0 rounded bg-slate-200 text-slate-700 font-semibold">
+                                          Entry #{list.length - revIdx}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {entry.remark ? (
+                                      <p className="text-slate-700 break-words pt-0.5">{entry.remark}</p>
+                                    ) : (
+                                      <p className="text-slate-400 italic pt-0.5">No remark added</p>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingDateEntryId(entry.id);
+                                        setEditingDateVal(toHtmlDateInputValue(entry.date));
+                                        setEditingRemarkVal(entry.remark || '');
+                                      }}
+                                      className="p-1 text-slate-400 hover:text-sky-600 rounded cursor-pointer"
+                                      title="Edit this date / remark"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onDeleteDateHistoryEntry(
+                                          activeCardRow.tnaKey,
+                                          activeCardRow.altKey,
+                                          dateCardTarget.field,
+                                          entry.id
+                                        )
+                                      }
+                                      className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                                      title="Delete this history entry"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </>
+                              )}
                             </div>
                           );
                         })}
+                        {list.length === 0 && legacyStdRemark && (
+                          <div className="p-2.5 rounded-lg border bg-amber-50/60 border-amber-200 space-y-0.5">
+                            <span className="text-[10px] font-bold text-amber-900">Saved Remark</span>
+                            <p className="text-slate-800 break-words">{legacyStdRemark}</p>
+                          </div>
+                        )}
                       </div>
                     );
                   })()}
@@ -1366,7 +1569,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
               ) : (
                 <div className="space-y-2">
                   <span className="font-bold text-slate-800 block">
-                    All Step 1 → Step 4 Date Updates
+                    All Date &amp; Remark Updates
                   </span>
                   <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
                     {STEP_DATE_FIELDS.map(sf => {
@@ -1400,6 +1603,216 @@ export const TNAView: React.FC<TNAViewProps> = ({
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Meeting Update Log Card Modal (Live 2-Way Synced with Merc Meetings & Firebase) */}
+      {meetingCardTnaKey && activeMeetingTnaRow && activeMeetingMercRow && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setMeetingCardTnaKey(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-cyan-950 text-white flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4 text-cyan-300 shrink-0" />
+                  <span className="font-bold text-sm truncate">Meeting Update History</span>
+                </div>
+                <p className="text-[11px] text-cyan-200 truncate mt-0.5">
+                  {activeMeetingTnaRow.orderNo || 'Order'} · {activeMeetingTnaRow.customerName} · {activeMeetingTnaRow.itemName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMeetingCardTnaKey(null)}
+                className="p-1 text-cyan-200 hover:text-white rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-4 max-h-[80vh] overflow-y-auto">
+              {/* Editor Name */}
+              <div className="flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200">
+                <User className="w-3.5 h-3.5 text-cyan-700 shrink-0" />
+                <span className="text-[11px] font-bold text-slate-700 shrink-0">Editor Name:</span>
+                <input
+                  type="text"
+                  value={editorName}
+                  onChange={(e) => setEditorName(e.target.value)}
+                  placeholder="Enter your name..."
+                  className="flex-1 px-2 py-1 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-cyan-500 text-slate-900"
+                />
+              </div>
+
+              {/* Add New Meeting Update Form */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = meetingNewText.trim();
+                  if (!clean) return;
+                  onAddMeetingEntry(activeMeetingMercRow, {
+                    text: clean,
+                    date: meetingNewDate ? toTnaStorageDate(meetingNewDate) : formatMercDateToday(),
+                    editorName: editorName.trim() || 'User'
+                  });
+                  setMeetingNewText('');
+                }}
+                className="p-3 rounded-xl bg-cyan-50/70 border border-cyan-200 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-cyan-950 flex items-center gap-1">
+                    <Plus className="w-3.5 h-3.5 text-cyan-700" />
+                    Add New Meeting Update
+                  </span>
+                  <input
+                    type="date"
+                    value={meetingNewDate}
+                    onChange={(e) => setMeetingNewDate(e.target.value)}
+                    className="px-2 py-0.5 bg-white border border-slate-300 rounded text-[11px] text-slate-800 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  value={meetingNewText}
+                  onChange={(e) => setMeetingNewText(e.target.value)}
+                  placeholder="Write meeting update..."
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-cyan-500 resize-none"
+                />
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] text-slate-500">
+                    Synced live between TNA, Merc Meetings &amp; Cloud.
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={!meetingNewText.trim()}
+                    className="px-3.5 py-1.5 bg-cyan-700 hover:bg-cyan-800 disabled:opacity-50 text-white font-bold rounded-lg shadow-2xs cursor-pointer"
+                  >
+                    Save Update
+                  </button>
+                </div>
+              </form>
+
+              {/* Meeting Update History List */}
+              <div className="space-y-2">
+                <div className="font-bold text-slate-800 flex items-center justify-between">
+                  <span>
+                    Saved Updates ({activeMeetingMercRow.meetingUpdateHistory.length})
+                  </span>
+                </div>
+                {activeMeetingMercRow.meetingUpdateHistory.length === 0 ? (
+                  activeMeetingMercRow.meetingUpdate ? (
+                    <div className="p-2.5 rounded-lg border bg-emerald-50/70 border-emerald-300 space-y-1">
+                      <span className="text-[10px] px-1.5 py-0 rounded bg-emerald-600 text-white font-bold">
+                        Current Update
+                      </span>
+                      <p className="text-slate-800 whitespace-pre-wrap">{activeMeetingMercRow.meetingUpdate}</p>
+                    </div>
+                  ) : (
+                    <div className="p-4 text-center text-slate-400 bg-slate-50 rounded-lg border border-dashed border-slate-200">
+                      No meeting updates recorded yet.
+                    </div>
+                  )
+                ) : (
+                  <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                    {[...activeMeetingMercRow.meetingUpdateHistory].reverse().map((entry, revIdx) => {
+                      const isLatest = revIdx === 0;
+                      const isEditingThis = editingMeetingEntryId === entry.id;
+                      return (
+                        <div
+                          key={entry.id}
+                          className={`p-2.5 rounded-lg border flex items-start justify-between gap-2 ${
+                            isLatest
+                              ? 'bg-emerald-50/70 border-emerald-300'
+                              : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          {isEditingThis ? (
+                            <div className="flex-1 min-w-0 space-y-1.5">
+                              <textarea
+                                rows={2}
+                                value={editingMeetingEntryText}
+                                onChange={(e) => setEditingMeetingEntryText(e.target.value)}
+                                className="w-full px-2 py-1 bg-white border border-cyan-400 rounded text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-cyan-500 resize-none"
+                              />
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingMeetingEntryId(null)}
+                                  className="px-2 py-0.5 text-[10px] font-semibold bg-white border border-slate-300 text-slate-600 rounded hover:bg-slate-100 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (editingMeetingEntryText.trim()) {
+                                      onEditMeetingEntry(activeMeetingMercRow, entry.id, editingMeetingEntryText.trim());
+                                    }
+                                    setEditingMeetingEntryId(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer"
+                                >
+                                  <Check className="w-3 h-3" /> Save
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono text-[10px] font-bold text-slate-700 bg-white px-1.5 py-0.5 rounded border border-slate-300">
+                                    #{activeMeetingMercRow.meetingUpdateHistory.length - revIdx}
+                                  </span>
+                                  {isLatest && (
+                                    <span className="text-[10px] px-1.5 py-0 rounded bg-emerald-600 text-white font-bold">
+                                      Current
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] font-bold text-cyan-800">
+                                    {entry.editorName}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-slate-500">
+                                    {entry.timestamp}
+                                  </span>
+                                </div>
+                                <p className="text-slate-800 whitespace-pre-wrap break-words">{entry.text}</p>
+                              </div>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingMeetingEntryId(entry.id);
+                                    setEditingMeetingEntryText(entry.text);
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-cyan-700 rounded cursor-pointer"
+                                  title="Edit this update"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteMeetingEntry(activeMeetingMercRow, entry.id)}
+                                  className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                                  title="Delete this update"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
