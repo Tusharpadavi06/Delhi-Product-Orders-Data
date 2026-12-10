@@ -18,7 +18,8 @@ import {
   MessageSquare,
   User,
   Lock,
-  Unlock
+  Unlock,
+  Columns
 } from 'lucide-react';
 import {
   TnaDateHistoryEntry,
@@ -169,18 +170,21 @@ const TNA_COLUMNS: TnaColDef[] = [
 ];
 
 const LOCAL_STORAGE_TNA_FREEZE_ORDER_COLS = 'ginza_fms_tna_freeze_order_cols_v1';
+const LOCAL_STORAGE_TNA_HIDDEN_COLS = 'ginza_fms_tna_hidden_cols_v1';
 
-const FROZEN_ORDER_LEFT_OFFSETS: Record<string, number> = (() => {
-  const map: Record<string, number> = { '#': 0 };
-  let acc = 34; // '#' column width
-  for (const col of TNA_COLUMNS) {
-    if (col.group === 'order') {
-      map[col.key] = acc;
-      acc += col.width;
-    }
-  }
-  return map;
-})();
+const TNA_GROUP_META: {
+  id: TnaColDef['group'];
+  label: string;
+  badgeCls: string;
+}[] = [
+  { id: 'order', label: 'Order Details & Status', badgeCls: 'bg-slate-800 text-slate-100' },
+  { id: 'std_cutting', label: 'Standard Cutting', badgeCls: 'bg-indigo-800 text-indigo-100' },
+  { id: 'labdip', label: 'Step 1. Lapdip', badgeCls: 'bg-sky-800 text-sky-100' },
+  { id: 'fob', label: 'Step 2. FOB', badgeCls: 'bg-amber-800 text-amber-100' },
+  { id: 'dispatch', label: 'Step 3. Dispatch', badgeCls: 'bg-emerald-800 text-emerald-100' },
+  { id: 'balance', label: 'Step 4. Balance fabric', badgeCls: 'bg-purple-800 text-purple-100' },
+  { id: 'meeting', label: 'Meeting', badgeCls: 'bg-cyan-800 text-cyan-100' }
+];
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -290,6 +294,104 @@ export const TNAView: React.FC<TNAViewProps> = ({
       return next;
     });
   };
+
+  // Column Hide / Unhide state (persisted in localStorage)
+  const [hiddenCols, setHiddenCols] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_STORAGE_TNA_HIDDEN_COLS);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // Ignore invalid JSON / storage errors
+    }
+    return {};
+  });
+  const [showColManager, setShowColManager] = useState<boolean>(false);
+  const [colManagerSearch, setColManagerSearch] = useState<string>('');
+
+  const persistHiddenCols = (next: Record<string, boolean>) => {
+    try {
+      localStorage.setItem(LOCAL_STORAGE_TNA_HIDDEN_COLS, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota / private mode errors
+    }
+  };
+
+  const handleToggleColumn = (key: TnaColKey) => {
+    setHiddenCols(prev => {
+      const next = { ...prev };
+      if (next[key]) {
+        delete next[key];
+      } else {
+        next[key] = true;
+      }
+      persistHiddenCols(next);
+      return next;
+    });
+  };
+
+  const handleToggleGroupColumns = (group: TnaColDef['group'], showAllInGroup: boolean) => {
+    setHiddenCols(prev => {
+      const next = { ...prev };
+      TNA_COLUMNS.forEach(col => {
+        if (col.group === group) {
+          if (showAllInGroup) {
+            delete next[col.key];
+          } else {
+            next[col.key] = true;
+          }
+        }
+      });
+      persistHiddenCols(next);
+      return next;
+    });
+  };
+
+  const handleShowAllColumns = () => {
+    setHiddenCols({});
+    persistHiddenCols({});
+  };
+
+  const isColVisible = (key: TnaColKey) => !hiddenCols[key];
+
+  const visibleColumns = useMemo(
+    () => TNA_COLUMNS.filter(col => !hiddenCols[col.key]),
+    [hiddenCols]
+  );
+
+  const hiddenColCount = TNA_COLUMNS.length - visibleColumns.length;
+
+  const groupVisibleCounts = useMemo(() => {
+    const counts: Record<TnaColDef['group'], number> = {
+      order: 0,
+      std_cutting: 0,
+      labdip: 0,
+      fob: 0,
+      dispatch: 0,
+      balance: 0,
+      meeting: 0
+    };
+    visibleColumns.forEach(col => {
+      counts[col.group] += 1;
+    });
+    return counts;
+  }, [visibleColumns]);
+
+  const frozenLayout = useMemo(() => {
+    const leftOffsets: Record<string, number> = { '#': 0 };
+    let acc = 34; // '#' column width
+    let lastFrozenKey: string = '#';
+    for (const col of visibleColumns) {
+      if (col.group === 'order') {
+        leftOffsets[col.key] = acc;
+        acc += col.width;
+        lastFrozenKey = col.key;
+      }
+    }
+    return { leftOffsets, lastFrozenKey };
+  }, [visibleColumns]);
 
   // Date + Remark History Card modal state
   const [dateCardTarget, setDateCardTarget] = useState<{
@@ -445,7 +547,8 @@ export const TNAView: React.FC<TNAViewProps> = ({
   };
 
   const handleExportCsv = () => {
-    const headers = TNA_COLUMNS.map(c => c.label);
+    const exportCols = visibleColumns.length > 0 ? visibleColumns : TNA_COLUMNS;
+    const headers = exportCols.map(c => c.label);
     const escapeCsv = (v: string | number) => {
       const s = String(v ?? '');
       return `"${s.replace(/"/g, '""')}"`;
@@ -453,7 +556,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
     const lines = [
       headers.map(escapeCsv).join(','),
       ...filteredRows.map(row =>
-        TNA_COLUMNS.map(col => escapeCsv(getTnaCellDisplayValue(row, col.key, meetingRowByTnaKey))).join(',')
+        exportCols.map(col => escapeCsv(getTnaCellDisplayValue(row, col.key, meetingRowByTnaKey))).join(',')
       )
     ];
     const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
@@ -540,7 +643,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
     );
   };
 
-  const totalTableWidth = 34 + TNA_COLUMNS.reduce((acc, c) => acc + c.width, 0);
+  const totalTableWidth = 34 + visibleColumns.reduce((acc, c) => acc + c.width, 0);
 
   return (
     <div className="space-y-2">
@@ -661,6 +764,25 @@ export const TNAView: React.FC<TNAViewProps> = ({
 
           <button
             type="button"
+            onClick={() => {
+              setColManagerSearch('');
+              setShowColManager(true);
+            }}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold border rounded-md shadow-2xs cursor-pointer transition-colors ${
+              hiddenColCount > 0
+                ? 'bg-violet-50 border-violet-300 text-violet-800 hover:bg-violet-100'
+                : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+            }`}
+            title="Select TNA columns to hide or unhide"
+          >
+            <Columns className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              Columns ({visibleColumns.length}/{TNA_COLUMNS.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleToggleFreezeOrderCols}
             className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold border rounded-md shadow-2xs cursor-pointer transition-colors ${
               isOrderColsFrozen
@@ -715,78 +837,96 @@ export const TNAView: React.FC<TNAViewProps> = ({
         >
           <colgroup>
             <col style={{ width: '34px' }} />
-            {TNA_COLUMNS.map(col => (
+            {visibleColumns.map(col => (
               <col key={col.key} style={{ width: `${col.width}px` }} />
             ))}
           </colgroup>
 
           {/* Compact 2-Row Sticky Heading (Optional Horizontal Freeze for Order Details & Status) */}
           <thead className="sticky top-0 z-30 select-none">
-            {/* Row 1: Group Headers (Compact Height, Center Aligned) */}
+            {/* Row 1: Group Headers (Compact Height, Center Aligned, Dynamic colSpan for Hidden Columns) */}
             <tr className="text-[10px] font-extrabold leading-tight">
               <th
-                colSpan={12}
+                colSpan={1 + groupVisibleCounts.order}
                 className={`px-1 py-0.5 text-center bg-slate-900 text-slate-100 border-b border-slate-700 ${
                   isOrderColsFrozen
                     ? 'sticky left-0 z-40 border-r-2 border-r-teal-400 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.28)]'
                     : 'border-r'
                 }`}
               >
-                Order Details &amp; Status{isOrderColsFrozen ? ' (Frozen)' : ''}
+                {groupVisibleCounts.order > 0
+                  ? `Order Details & Status${isOrderColsFrozen ? ' (Frozen)' : ''}`
+                  : '#'}
               </th>
-              <th
-                colSpan={2}
-                className="px-1 py-0.5 text-center bg-indigo-900 text-indigo-100 border-r border-b border-indigo-700"
-              >
-                Standard Cutting
-              </th>
-              <th
-                colSpan={5}
-                className="px-1 py-0.5 text-center bg-sky-900 text-sky-100 border-r border-b border-sky-700"
-              >
-                Step 1. Lapdip
-              </th>
-              <th
-                colSpan={5}
-                className="px-1 py-0.5 text-center bg-amber-900 text-amber-100 border-r border-b border-amber-700"
-              >
-                Step 2. FOB
-              </th>
-              <th
-                colSpan={2}
-                className="px-1 py-0.5 text-center bg-emerald-900 text-emerald-100 border-r border-b border-emerald-700"
-              >
-                Step 3. Dispatch
-              </th>
-              <th
-                colSpan={6}
-                className="px-1 py-0.5 text-center bg-purple-900 text-purple-100 border-r border-b border-purple-700"
-              >
-                Step 4. Balance fabric ( If goods pending )
-              </th>
-              <th
-                colSpan={1}
-                className="px-1 py-0.5 text-center bg-cyan-900 text-cyan-100 border-b border-cyan-700"
-              >
-                Meeting
-              </th>
+              {groupVisibleCounts.std_cutting > 0 && (
+                <th
+                  colSpan={groupVisibleCounts.std_cutting}
+                  className="px-1 py-0.5 text-center bg-indigo-900 text-indigo-100 border-r border-b border-indigo-700"
+                >
+                  Standard Cutting
+                </th>
+              )}
+              {groupVisibleCounts.labdip > 0 && (
+                <th
+                  colSpan={groupVisibleCounts.labdip}
+                  className="px-1 py-0.5 text-center bg-sky-900 text-sky-100 border-r border-b border-sky-700"
+                >
+                  Step 1. Lapdip
+                </th>
+              )}
+              {groupVisibleCounts.fob > 0 && (
+                <th
+                  colSpan={groupVisibleCounts.fob}
+                  className="px-1 py-0.5 text-center bg-amber-900 text-amber-100 border-r border-b border-amber-700"
+                >
+                  Step 2. FOB
+                </th>
+              )}
+              {groupVisibleCounts.dispatch > 0 && (
+                <th
+                  colSpan={groupVisibleCounts.dispatch}
+                  className="px-1 py-0.5 text-center bg-emerald-900 text-emerald-100 border-r border-b border-emerald-700"
+                >
+                  Step 3. Dispatch
+                </th>
+              )}
+              {groupVisibleCounts.balance > 0 && (
+                <th
+                  colSpan={groupVisibleCounts.balance}
+                  className="px-1 py-0.5 text-center bg-purple-900 text-purple-100 border-r border-b border-purple-700"
+                >
+                  Step 4. Balance fabric ( If goods pending )
+                </th>
+              )}
+              {groupVisibleCounts.meeting > 0 && (
+                <th
+                  colSpan={groupVisibleCounts.meeting}
+                  className="px-1 py-0.5 text-center bg-cyan-900 text-cyan-100 border-b border-cyan-700"
+                >
+                  Meeting
+                </th>
+              )}
             </tr>
 
             {/* Row 2: Column Names ONLY (No A..AC Letters, Compact Height, Center Aligned) */}
             <tr className="text-[10px] font-bold leading-tight bg-slate-800 text-white">
               <th
                 style={isOrderColsFrozen ? { left: '0px' } : undefined}
-                className={`px-1 py-0.5 text-center border-r border-slate-700 border-b-2 border-b-slate-950 bg-slate-800 ${
+                className={`px-1 py-0.5 text-center border-b-2 border-b-slate-950 bg-slate-800 ${
                   isOrderColsFrozen ? 'sticky z-40' : ''
+                } ${
+                  isOrderColsFrozen && frozenLayout.lastFrozenKey === '#'
+                    ? 'border-r-2 border-r-teal-400 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.28)]'
+                    : 'border-r border-slate-700'
                 }`}
               >
                 #
               </th>
-              {TNA_COLUMNS.map(col => {
+              {visibleColumns.map(col => {
                 const isFiltered = colFilters[col.key] && colFilters[col.key].length > 0;
                 const isSorted = sortConfig && sortConfig.key === col.key;
                 const isFrozenCol = isOrderColsFrozen && col.group === 'order';
-                const isFrozenEdge = isFrozenCol && col.key === 'orderStatus';
+                const isFrozenEdge = isFrozenCol && col.key === frozenLayout.lastFrozenKey;
                 const bgByGroup =
                   col.group === 'std_cutting'
                     ? 'bg-indigo-950 border-indigo-800'
@@ -807,7 +947,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
                     key={col.key}
                     style={
                       isFrozenCol
-                        ? { left: `${FROZEN_ORDER_LEFT_OFFSETS[col.key] ?? 0}px` }
+                        ? { left: `${frozenLayout.leftOffsets[col.key] ?? 0}px` }
                         : undefined
                     }
                     className={`px-1 py-0.5 text-center border-b-2 border-b-slate-950 ${bgByGroup} align-middle ${
@@ -848,7 +988,7 @@ export const TNAView: React.FC<TNAViewProps> = ({
           <tbody className="font-sans text-[11px] [&_td]:border-b [&_td]:border-b-slate-200">
             {paginatedRows.length === 0 ? (
               <tr>
-                <td colSpan={TNA_COLUMNS.length + 1} className="py-12 text-center text-slate-500 bg-white">
+                <td colSpan={visibleColumns.length + 1} className="py-12 text-center text-slate-500 bg-white">
                   No matching Open orders found in TNA.
                 </td>
               </tr>
@@ -860,460 +1000,535 @@ export const TNAView: React.FC<TNAViewProps> = ({
                   'w-full px-1 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800';
                 const textInputClass =
                   'w-full px-1 py-0.5 text-[10px] text-left bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800';
-                const frozenCellCls = isOrderColsFrozen
-                  ? 'sticky z-20 bg-white group-hover:bg-emerald-50'
-                  : '';
-                const frozenStatusCls = isOrderColsFrozen
-                  ? 'sticky z-20 bg-slate-50 group-hover:bg-emerald-50 border-r-2 border-r-slate-400 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]'
-                  : 'border-r border-slate-300 bg-slate-50/70';
+                const getFrozenTdCls = (key: string, isStatusTint = false) => {
+                  const isEdge = isOrderColsFrozen && frozenLayout.lastFrozenKey === key;
+                  if (!isOrderColsFrozen) {
+                    return isStatusTint
+                      ? 'border-r border-slate-300 bg-slate-50/70'
+                      : 'border-r border-slate-200';
+                  }
+                  return `sticky z-20 ${
+                    isStatusTint
+                      ? 'bg-slate-50 group-hover:bg-emerald-50'
+                      : 'bg-white group-hover:bg-emerald-50'
+                  } ${
+                    isEdge
+                      ? 'border-r-2 border-r-slate-400 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]'
+                      : 'border-r border-slate-200'
+                  }`;
+                };
                 const frozenStyle = (key: string) =>
                   isOrderColsFrozen
-                    ? { left: `${FROZEN_ORDER_LEFT_OFFSETS[key] ?? 0}px` }
+                    ? { left: `${frozenLayout.leftOffsets[key] ?? 0}px` }
                     : undefined;
 
                 return (
                   <tr key={row.tnaKey} className="group hover:bg-emerald-50/40 transition-colors bg-white">
                     <td
                       style={frozenStyle('#')}
-                      className={`px-1 py-0.5 text-left font-mono text-[10px] text-slate-500 border-r border-slate-200 ${frozenCellCls}`}
+                      className={`px-1 py-0.5 text-left font-mono text-[10px] text-slate-500 ${getFrozenTdCls('#')}`}
                     >
                       {rowNum}
                     </td>
-                    <td
-                      style={frozenStyle('orderDate')}
-                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 font-mono text-[10px] whitespace-nowrap ${frozenCellCls}`}
-                    >
-                      {row.orderDate || '—'}
-                    </td>
-                    <td
-                      style={frozenStyle('orderNo')}
-                      className={`px-1 py-0.5 text-left border-r border-slate-200 font-semibold text-blue-900 truncate ${frozenCellCls}`}
-                      title={row.orderNo}
-                    >
-                      {row.orderNo || '—'}
-                    </td>
-                    <td
-                      style={frozenStyle('customerName')}
-                      className={`px-1 py-0.5 text-left border-r border-slate-200 font-medium text-slate-900 truncate ${frozenCellCls}`}
-                      title={row.customerName}
-                    >
-                      {row.customerName || '—'}
-                    </td>
-                    <td
-                      style={frozenStyle('itemName')}
-                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-800 truncate ${frozenCellCls}`}
-                      title={row.itemName}
-                    >
-                      {row.itemName}
-                    </td>
-                    <td
-                      style={frozenStyle('color')}
-                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 truncate ${frozenCellCls}`}
-                      title={row.color}
-                    >
-                      {row.color || '—'}
-                    </td>
-                    <td
-                      style={frozenStyle('width')}
-                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 truncate ${frozenCellCls}`}
-                      title={row.width}
-                    >
-                      {row.width || '—'}
-                    </td>
-                    <td
-                      style={frozenStyle('unit')}
-                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-700 truncate ${frozenCellCls}`}
-                      title={row.unit}
-                    >
-                      {row.unit || '—'}
-                    </td>
-                    <td
-                      style={frozenStyle('qty')}
-                      className={`px-1 py-0.5 text-left border-r border-slate-200 font-mono font-semibold text-slate-800 ${frozenCellCls}`}
-                    >
-                      {row.qty}
-                    </td>
-                    <td
-                      style={frozenStyle('unitOfItem')}
-                      className={`px-1 py-0.5 text-left border-r border-slate-200 text-slate-600 truncate ${frozenCellCls}`}
-                    >
-                      {row.unitOfItem || '—'}
-                    </td>
-                    <td
-                      style={frozenStyle('deliveryDate')}
-                      className={`px-1 py-0.5 text-left border-r border-slate-200 font-mono text-[10px] text-slate-700 whitespace-nowrap ${frozenCellCls}`}
-                    >
-                      {row.deliveryDate || '—'}
-                    </td>
-                    <td
-                      style={frozenStyle('orderStatus')}
-                      className={`px-1 py-0.5 text-left ${frozenStatusCls}`}
-                    >
-                      {renderStageBadge(row.orderStatus)}
-                    </td>
+                    {isColVisible('orderDate') && (
+                      <td
+                        style={frozenStyle('orderDate')}
+                        className={`px-1 py-0.5 text-left text-slate-700 font-mono text-[10px] whitespace-nowrap ${getFrozenTdCls('orderDate')}`}
+                      >
+                        {row.orderDate || '—'}
+                      </td>
+                    )}
+                    {isColVisible('orderNo') && (
+                      <td
+                        style={frozenStyle('orderNo')}
+                        className={`px-1 py-0.5 text-left font-semibold text-blue-900 truncate ${getFrozenTdCls('orderNo')}`}
+                        title={row.orderNo}
+                      >
+                        {row.orderNo || '—'}
+                      </td>
+                    )}
+                    {isColVisible('customerName') && (
+                      <td
+                        style={frozenStyle('customerName')}
+                        className={`px-1 py-0.5 text-left font-medium text-slate-900 truncate ${getFrozenTdCls('customerName')}`}
+                        title={row.customerName}
+                      >
+                        {row.customerName || '—'}
+                      </td>
+                    )}
+                    {isColVisible('itemName') && (
+                      <td
+                        style={frozenStyle('itemName')}
+                        className={`px-1 py-0.5 text-left text-slate-800 truncate ${getFrozenTdCls('itemName')}`}
+                        title={row.itemName}
+                      >
+                        {row.itemName}
+                      </td>
+                    )}
+                    {isColVisible('color') && (
+                      <td
+                        style={frozenStyle('color')}
+                        className={`px-1 py-0.5 text-left text-slate-700 truncate ${getFrozenTdCls('color')}`}
+                        title={row.color}
+                      >
+                        {row.color || '—'}
+                      </td>
+                    )}
+                    {isColVisible('width') && (
+                      <td
+                        style={frozenStyle('width')}
+                        className={`px-1 py-0.5 text-left text-slate-700 truncate ${getFrozenTdCls('width')}`}
+                        title={row.width}
+                      >
+                        {row.width || '—'}
+                      </td>
+                    )}
+                    {isColVisible('unit') && (
+                      <td
+                        style={frozenStyle('unit')}
+                        className={`px-1 py-0.5 text-left text-slate-700 truncate ${getFrozenTdCls('unit')}`}
+                        title={row.unit}
+                      >
+                        {row.unit || '—'}
+                      </td>
+                    )}
+                    {isColVisible('qty') && (
+                      <td
+                        style={frozenStyle('qty')}
+                        className={`px-1 py-0.5 text-left font-mono font-semibold text-slate-800 ${getFrozenTdCls('qty')}`}
+                      >
+                        {row.qty}
+                      </td>
+                    )}
+                    {isColVisible('unitOfItem') && (
+                      <td
+                        style={frozenStyle('unitOfItem')}
+                        className={`px-1 py-0.5 text-left text-slate-600 truncate ${getFrozenTdCls('unitOfItem')}`}
+                      >
+                        {row.unitOfItem || '—'}
+                      </td>
+                    )}
+                    {isColVisible('deliveryDate') && (
+                      <td
+                        style={frozenStyle('deliveryDate')}
+                        className={`px-1 py-0.5 text-left font-mono text-[10px] text-slate-700 whitespace-nowrap ${getFrozenTdCls('deliveryDate')}`}
+                      >
+                        {row.deliveryDate || '—'}
+                      </td>
+                    )}
+                    {isColVisible('orderStatus') && (
+                      <td
+                        style={frozenStyle('orderStatus')}
+                        className={`px-1 py-0.5 text-left ${getFrozenTdCls('orderStatus', true)}`}
+                      >
+                        {renderStageBadge(row.orderStatus)}
+                      </td>
+                    )}
 
                     {/* Standard Cutting: Sent Date & Received Date (Date picker + '+' button for multiple editable remarks) */}
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-indigo-50/25">
-                      {(() => {
-                        const sentHist = m.stepDateHistory?.stdCuttingSentDate || [];
-                        const latestSentRemark =
-                          sentHist.length > 0
-                            ? sentHist[sentHist.length - 1].remark
-                            : m.stdCuttingSentRemark || '';
-                        const sentBadgeCount =
-                          sentHist.length > 0 ? sentHist.length : m.stdCuttingSentRemark.trim() ? 1 : 0;
-                        return (
-                          <div className="flex items-center gap-0.5">
-                            <input
-                              type="date"
-                              value={toHtmlDateInputValue(m.stdCuttingSentDate)}
-                              onChange={(e) => handleDateChange(row, 'stdCuttingSentDate', e.target.value)}
-                              className={`${dateInputClass} flex-1 min-w-0`}
-                              title={
-                                latestSentRemark
-                                  ? `Latest Remark: ${latestSentRemark} (${sentBadgeCount} saved)`
-                                  : 'Standard Cutting Sent Date'
-                              }
-                            />
-                            <button
-                              type="button"
-                              onClick={() => openDateRemarkCard(row, 'stdCuttingSentDate')}
-                              className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[10px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
-                                sentBadgeCount > 0
-                                  ? 'bg-indigo-600 text-white border-indigo-700 hover:bg-indigo-700'
-                                  : 'bg-indigo-100 text-indigo-800 border-indigo-300 hover:bg-indigo-200'
-                              }`}
-                              title="Add / Edit Sent Date Remarks & History"
-                            >
-                              {sentBadgeCount > 0 ? `+${sentBadgeCount}` : '+'}
-                            </button>
-                          </div>
-                        );
-                      })()}
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-indigo-50/25">
-                      {(() => {
-                        const recHist = m.stepDateHistory?.stdCuttingReceivedDate || [];
-                        const latestRecRemark =
-                          recHist.length > 0
-                            ? recHist[recHist.length - 1].remark
-                            : m.stdCuttingReceivedRemark || '';
-                        const recBadgeCount =
-                          recHist.length > 0 ? recHist.length : m.stdCuttingReceivedRemark.trim() ? 1 : 0;
-                        return (
-                          <div className="flex items-center gap-0.5">
-                            <input
-                              type="date"
-                              value={toHtmlDateInputValue(m.stdCuttingReceivedDate)}
-                              onChange={(e) => handleDateChange(row, 'stdCuttingReceivedDate', e.target.value)}
-                              className={`${dateInputClass} flex-1 min-w-0`}
-                              title={
-                                latestRecRemark
-                                  ? `Latest Remark: ${latestRecRemark} (${recBadgeCount} saved)`
-                                  : 'Standard Cutting Received Date'
-                              }
-                            />
-                            <button
-                              type="button"
-                              onClick={() => openDateRemarkCard(row, 'stdCuttingReceivedDate')}
-                              className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[10px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
-                                recBadgeCount > 0
-                                  ? 'bg-indigo-600 text-white border-indigo-700 hover:bg-indigo-700'
-                                  : 'bg-indigo-100 text-indigo-800 border-indigo-300 hover:bg-indigo-200'
-                              }`}
-                              title="Add / Edit Received Date Remarks & History"
-                            >
-                              {recBadgeCount > 0 ? `+${recBadgeCount}` : '+'}
-                            </button>
-                          </div>
-                        );
-                      })()}
-                    </td>
-
-                    {/* Step 1. Lapdip */}
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-sky-50/20">
-                      <input
-                        type="date"
-                        value={toHtmlDateInputValue(m.labdipCommittedDate)}
-                        onChange={(e) => handleDateChange(row, 'labdipCommittedDate', e.target.value)}
-                        className={dateInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-sky-50/20">
-                      <input
-                        type="date"
-                        value={toHtmlDateInputValue(m.labdipActualDate)}
-                        onChange={(e) => handleDateChange(row, 'labdipActualDate', e.target.value)}
-                        className={dateInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-sky-50/20">
-                      {(() => {
-                        const labRejHist = m.labdipRejectionHistory || [];
-                        const latestRejRemark = labRejHist.length > 0 ? labRejHist[labRejHist.length - 1].remark : '';
-                        return (
-                          <div className="flex items-center gap-0.5">
-                            <input
-                              type="date"
-                              value={toHtmlDateInputValue(m.labdipRejectionDate)}
-                              onChange={(e) => handleDateChange(row, 'labdipRejectionDate', e.target.value)}
-                              className={`${dateInputClass} flex-1 min-w-0`}
-                              title={
-                                latestRejRemark
-                                  ? `Remark: ${latestRejRemark} (${labRejHist.length} saved)`
-                                  : 'Labdip Rejection Date'
-                              }
-                            />
-                            <button
-                              type="button"
-                              onClick={() => openDateRemarkCard(row, 'labdipRejectionDate')}
-                              className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[10px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
-                                labRejHist.length > 0
-                                  ? 'bg-sky-600 text-white border-sky-700 hover:bg-sky-700'
-                                  : 'bg-sky-100 text-sky-800 border-sky-300 hover:bg-sky-200'
-                              }`}
-                              title="Add Rejection Date & Remark / View Old Dates"
-                            >
-                              {labRejHist.length > 0 ? `+${labRejHist.length}` : '+'}
-                            </button>
-                          </div>
-                        );
-                      })()}
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-sky-50/20">
-                      <input
-                        type="date"
-                        value={toHtmlDateInputValue(m.labdipApprovalDate)}
-                        onChange={(e) => handleDateChange(row, 'labdipApprovalDate', e.target.value)}
-                        className={dateInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-sky-50/40">
-                      {renderDelayBadge(
-                        row.labdipDelayDays,
-                        buildTnaStageDelayTooltip(
-                          'Labdip',
-                          m.labdipCommittedDate,
-                          m.labdipActualDate,
-                          m.labdipApprovalDate
-                        )
-                      )}
-                    </td>
-
-                    {/* Step 2. FOB */}
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-amber-50/20">
-                      <input
-                        type="date"
-                        value={toHtmlDateInputValue(m.fobCommittedDate)}
-                        onChange={(e) => handleDateChange(row, 'fobCommittedDate', e.target.value)}
-                        className={dateInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-amber-50/20">
-                      <input
-                        type="date"
-                        value={toHtmlDateInputValue(m.fobActualDate)}
-                        onChange={(e) => handleDateChange(row, 'fobActualDate', e.target.value)}
-                        className={dateInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-amber-50/20">
-                      {(() => {
-                        const fobRejHist = m.fobRejectionHistory || [];
-                        const latestFobRemark = fobRejHist.length > 0 ? fobRejHist[fobRejHist.length - 1].remark : '';
-                        return (
-                          <div className="flex items-center gap-0.5">
-                            <input
-                              type="date"
-                              value={toHtmlDateInputValue(m.fobRejectionDate)}
-                              onChange={(e) => handleDateChange(row, 'fobRejectionDate', e.target.value)}
-                              className={`${dateInputClass} flex-1 min-w-0`}
-                              title={
-                                latestFobRemark
-                                  ? `Remark: ${latestFobRemark} (${fobRejHist.length} saved)`
-                                  : 'FOB Rejection Date'
-                              }
-                            />
-                            <button
-                              type="button"
-                              onClick={() => openDateRemarkCard(row, 'fobRejectionDate')}
-                              className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[10px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
-                                fobRejHist.length > 0
-                                  ? 'bg-amber-600 text-white border-amber-700 hover:bg-amber-700'
-                                  : 'bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200'
-                              }`}
-                              title="Add FOB Rejection Date & Remark / View Old Dates"
-                            >
-                              {fobRejHist.length > 0 ? `+${fobRejHist.length}` : '+'}
-                            </button>
-                          </div>
-                        );
-                      })()}
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-amber-50/20">
-                      <input
-                        type="date"
-                        value={toHtmlDateInputValue(m.fobApprovalDate)}
-                        onChange={(e) => handleDateChange(row, 'fobApprovalDate', e.target.value)}
-                        className={dateInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-amber-50/40">
-                      {renderDelayBadge(
-                        row.fobDelayDays,
-                        buildTnaStageDelayTooltip(
-                          'FOB',
-                          m.fobCommittedDate,
-                          m.fobActualDate,
-                          m.fobApprovalDate
-                        )
-                      )}
-                    </td>
-
-                    {/* Step 3. Dispatch */}
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-emerald-50/20">
-                      <input
-                        type="date"
-                        value={toHtmlDateInputValue(m.actualDispatchDate)}
-                        onChange={(e) => handleDateChange(row, 'actualDispatchDate', e.target.value)}
-                        className={dateInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-emerald-50/20">
-                      <input
-                        type="text"
-                        value={m.totalDispatchedQty}
-                        onChange={(e) => onUpdateField(row.tnaKey, row.altKey, 'totalDispatchedQty', e.target.value)}
-                        placeholder="0"
-                        title="Live synced with Order Automation Dispatch Qty (Col Y) & Merc Meetings Disp (Y)"
-                        className={textInputClass}
-                      />
-                    </td>
-
-                    {/* Step 4. Balance Fabric */}
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-purple-50/20">
-                      <input
-                        type="text"
-                        value={m.pendingQty}
-                        onChange={(e) => onUpdateField(row.tnaKey, row.altKey, 'pendingQty', e.target.value)}
-                        placeholder={
-                          row.automationBalanceQty !== undefined
-                            ? String(row.automationBalanceQty)
-                            : String(row.qty || 0)
-                        }
-                        title="Live synced with Order Automation Balance Qty (Col Z = Total Qty - Dispatch Qty)"
-                        className={textInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-purple-50/20">
-                      <input
-                        type="date"
-                        value={toHtmlDateInputValue(m.committedBalanceDate)}
-                        onChange={(e) => handleDateChange(row, 'committedBalanceDate', e.target.value)}
-                        className={dateInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-purple-50/20">
-                      <input
-                        type="date"
-                        value={toHtmlDateInputValue(m.actualBalanceDispatchDate)}
-                        onChange={(e) => handleDateChange(row, 'actualBalanceDispatchDate', e.target.value)}
-                        className={dateInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-purple-50/20">
-                      <input
-                        type="text"
-                        value={m.balanceDispatchQty}
-                        onChange={(e) => onUpdateField(row.tnaKey, row.altKey, 'balanceDispatchQty', e.target.value)}
-                        placeholder="0"
-                        className={textInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-purple-50/20">
-                      <input
-                        type="text"
-                        value={m.orderRemarks}
-                        onChange={(e) => onUpdateField(row.tnaKey, row.altKey, 'orderRemarks', e.target.value)}
-                        placeholder="Remarks..."
-                        className={textInputClass}
-                      />
-                    </td>
-                    <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-purple-50/40">
-                      {renderDelayBadge(
-                        row.balanceDelayDays,
-                        row.balanceDelayDays !== null
-                          ? `Committed Balance → Actual Dispatch: ${formatTnaDelayDays(row.balanceDelayDays)}`
-                          : undefined
-                      )}
-                    </td>
-
-                    {/* Meeting Update (Synced 2-way with Merc Meetings + Firebase) */}
-                    <td className="px-1 py-0.5 text-left bg-cyan-50/25">
-                      {(() => {
-                        const mercRow = meetingRowByTnaKey[row.tnaKey];
-                        if (!mercRow) return <span className="text-slate-300 text-[10px]">—</span>;
-                        const meetHist = mercRow.meetingUpdateHistory || [];
-                        const latestMeet = meetHist.length > 0 ? meetHist[meetHist.length - 1] : null;
-                        const draftVal = meetingDrafts[row.tnaKey] ?? mercRow.meetingUpdate;
-                        return (
-                          <div>
+                    {isColVisible('stdCuttingSent') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-indigo-50/25">
+                        {(() => {
+                          const sentHist = m.stepDateHistory?.stdCuttingSentDate || [];
+                          const latestSentRemark =
+                            sentHist.length > 0
+                              ? sentHist[sentHist.length - 1].remark
+                              : m.stdCuttingSentRemark || '';
+                          const sentBadgeCount =
+                            sentHist.length > 0 ? sentHist.length : m.stdCuttingSentRemark.trim() ? 1 : 0;
+                          return (
                             <div className="flex items-center gap-0.5">
                               <input
-                                type="text"
-                                value={draftVal}
-                                onChange={(e) =>
-                                  setMeetingDrafts(prev => ({ ...prev, [row.tnaKey]: e.target.value }))
-                                }
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                                }}
-                                onBlur={() => {
-                                  const nextText = (meetingDrafts[row.tnaKey] ?? mercRow.meetingUpdate).trim();
-                                  if (nextText !== mercRow.meetingUpdate.trim()) {
-                                    onUpdateMeetingInline(mercRow, nextText, editorName.trim() || 'User');
-                                  }
-                                  setMeetingDrafts(prev => {
-                                    const copy = { ...prev };
-                                    delete copy[row.tnaKey];
-                                    return copy;
-                                  });
-                                }}
-                                placeholder="Meeting update..."
+                                type="date"
+                                value={toHtmlDateInputValue(m.stdCuttingSentDate)}
+                                onChange={(e) => handleDateChange(row, 'stdCuttingSentDate', e.target.value)}
+                                className={`${dateInputClass} flex-1 min-w-0`}
                                 title={
-                                  latestMeet
-                                    ? `Last by ${latestMeet.editorName} (${latestMeet.timestamp}) — Click + for all ${meetHist.length} updates`
-                                    : mercRow.meetingUpdate || 'Type Meeting Update or click + for history'
+                                  latestSentRemark
+                                    ? `Latest Remark: ${latestSentRemark} (${sentBadgeCount} saved)`
+                                    : 'Standard Cutting Sent Date'
                                 }
-                                className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] bg-white border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-cyan-500 text-slate-900 placeholder-slate-400"
                               />
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setMeetingCardTnaKey(row.tnaKey);
-                                  setMeetingNewText('');
-                                  setMeetingNewDate(new Date().toISOString().slice(0, 10));
-                                  setEditingMeetingEntryId(null);
-                                }}
-                                className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[9.5px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
-                                  meetHist.length > 0
-                                    ? 'bg-cyan-700 text-white border-cyan-800 hover:bg-cyan-800'
-                                    : 'bg-cyan-100 text-cyan-900 border-cyan-300 hover:bg-cyan-200'
+                                onClick={() => openDateRemarkCard(row, 'stdCuttingSentDate')}
+                                className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[10px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
+                                  sentBadgeCount > 0
+                                    ? 'bg-indigo-600 text-white border-indigo-700 hover:bg-indigo-700'
+                                    : 'bg-indigo-100 text-indigo-800 border-indigo-300 hover:bg-indigo-200'
                                 }`}
-                                title="Add / Edit Meeting Updates & View Full Log"
+                                title="Add / Edit Sent Date Remarks & History"
                               >
-                                {meetHist.length > 0 ? `+${meetHist.length}` : '+'}
+                                {sentBadgeCount > 0 ? `+${sentBadgeCount}` : '+'}
                               </button>
                             </div>
-                            {latestMeet && (
-                              <div className="text-[8.5px] text-slate-500 truncate mt-0.5 font-mono tabular-nums max-w-[190px]">
-                                {latestMeet.editorName} · {latestMeet.timestamp}
+                          );
+                        })()}
+                      </td>
+                    )}
+                    {isColVisible('stdCuttingReceived') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-indigo-50/25">
+                        {(() => {
+                          const recHist = m.stepDateHistory?.stdCuttingReceivedDate || [];
+                          const latestRecRemark =
+                            recHist.length > 0
+                              ? recHist[recHist.length - 1].remark
+                              : m.stdCuttingReceivedRemark || '';
+                          const recBadgeCount =
+                            recHist.length > 0 ? recHist.length : m.stdCuttingReceivedRemark.trim() ? 1 : 0;
+                          return (
+                            <div className="flex items-center gap-0.5">
+                              <input
+                                type="date"
+                                value={toHtmlDateInputValue(m.stdCuttingReceivedDate)}
+                                onChange={(e) => handleDateChange(row, 'stdCuttingReceivedDate', e.target.value)}
+                                className={`${dateInputClass} flex-1 min-w-0`}
+                                title={
+                                  latestRecRemark
+                                    ? `Latest Remark: ${latestRecRemark} (${recBadgeCount} saved)`
+                                    : 'Standard Cutting Received Date'
+                                }
+                              />
+                              <button
+                                type="button"
+                                onClick={() => openDateRemarkCard(row, 'stdCuttingReceivedDate')}
+                                className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[10px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
+                                  recBadgeCount > 0
+                                    ? 'bg-indigo-600 text-white border-indigo-700 hover:bg-indigo-700'
+                                    : 'bg-indigo-100 text-indigo-800 border-indigo-300 hover:bg-indigo-200'
+                                }`}
+                                title="Add / Edit Received Date Remarks & History"
+                              >
+                                {recBadgeCount > 0 ? `+${recBadgeCount}` : '+'}
+                              </button>
+                            </div>
+                          );
+                        })()}
+                      </td>
+                    )}
+
+                    {/* Step 1. Lapdip */}
+                    {isColVisible('labdipCommittedDate') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-sky-50/20">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.labdipCommittedDate)}
+                          onChange={(e) => handleDateChange(row, 'labdipCommittedDate', e.target.value)}
+                          className={dateInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('labdipActualDate') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-sky-50/20">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.labdipActualDate)}
+                          onChange={(e) => handleDateChange(row, 'labdipActualDate', e.target.value)}
+                          className={dateInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('labdipRejectionDate') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-sky-50/20">
+                        {(() => {
+                          const labRejHist = m.labdipRejectionHistory || [];
+                          const latestRejRemark = labRejHist.length > 0 ? labRejHist[labRejHist.length - 1].remark : '';
+                          return (
+                            <div className="flex items-center gap-0.5">
+                              <input
+                                type="date"
+                                value={toHtmlDateInputValue(m.labdipRejectionDate)}
+                                onChange={(e) => handleDateChange(row, 'labdipRejectionDate', e.target.value)}
+                                className={`${dateInputClass} flex-1 min-w-0`}
+                                title={
+                                  latestRejRemark
+                                    ? `Remark: ${latestRejRemark} (${labRejHist.length} saved)`
+                                    : 'Labdip Rejection Date'
+                                }
+                              />
+                              <button
+                                type="button"
+                                onClick={() => openDateRemarkCard(row, 'labdipRejectionDate')}
+                                className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[10px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
+                                  labRejHist.length > 0
+                                    ? 'bg-sky-600 text-white border-sky-700 hover:bg-sky-700'
+                                    : 'bg-sky-100 text-sky-800 border-sky-300 hover:bg-sky-200'
+                                }`}
+                                title="Add Rejection Date & Remark / View Old Dates"
+                              >
+                                {labRejHist.length > 0 ? `+${labRejHist.length}` : '+'}
+                              </button>
+                            </div>
+                          );
+                        })()}
+                      </td>
+                    )}
+                    {isColVisible('labdipApprovalDate') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-sky-50/20">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.labdipApprovalDate)}
+                          onChange={(e) => handleDateChange(row, 'labdipApprovalDate', e.target.value)}
+                          className={dateInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('labdipDelayDays') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-sky-50/40">
+                        {renderDelayBadge(
+                          row.labdipDelayDays,
+                          buildTnaStageDelayTooltip(
+                            'Labdip',
+                            m.labdipCommittedDate,
+                            m.labdipActualDate,
+                            m.labdipApprovalDate
+                          )
+                        )}
+                      </td>
+                    )}
+
+                    {/* Step 2. FOB */}
+                    {isColVisible('fobCommittedDate') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-amber-50/20">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.fobCommittedDate)}
+                          onChange={(e) => handleDateChange(row, 'fobCommittedDate', e.target.value)}
+                          className={dateInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('fobActualDate') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-amber-50/20">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.fobActualDate)}
+                          onChange={(e) => handleDateChange(row, 'fobActualDate', e.target.value)}
+                          className={dateInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('fobRejectionDate') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-amber-50/20">
+                        {(() => {
+                          const fobRejHist = m.fobRejectionHistory || [];
+                          const latestFobRemark = fobRejHist.length > 0 ? fobRejHist[fobRejHist.length - 1].remark : '';
+                          return (
+                            <div className="flex items-center gap-0.5">
+                              <input
+                                type="date"
+                                value={toHtmlDateInputValue(m.fobRejectionDate)}
+                                onChange={(e) => handleDateChange(row, 'fobRejectionDate', e.target.value)}
+                                className={`${dateInputClass} flex-1 min-w-0`}
+                                title={
+                                  latestFobRemark
+                                    ? `Remark: ${latestFobRemark} (${fobRejHist.length} saved)`
+                                    : 'FOB Rejection Date'
+                                }
+                              />
+                              <button
+                                type="button"
+                                onClick={() => openDateRemarkCard(row, 'fobRejectionDate')}
+                                className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[10px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
+                                  fobRejHist.length > 0
+                                    ? 'bg-amber-600 text-white border-amber-700 hover:bg-amber-700'
+                                    : 'bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200'
+                                }`}
+                                title="Add FOB Rejection Date & Remark / View Old Dates"
+                              >
+                                {fobRejHist.length > 0 ? `+${fobRejHist.length}` : '+'}
+                              </button>
+                            </div>
+                          );
+                        })()}
+                      </td>
+                    )}
+                    {isColVisible('fobApprovalDate') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-amber-50/20">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.fobApprovalDate)}
+                          onChange={(e) => handleDateChange(row, 'fobApprovalDate', e.target.value)}
+                          className={dateInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('fobDelayDays') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-amber-50/40">
+                        {renderDelayBadge(
+                          row.fobDelayDays,
+                          buildTnaStageDelayTooltip(
+                            'FOB',
+                            m.fobCommittedDate,
+                            m.fobActualDate,
+                            m.fobApprovalDate
+                          )
+                        )}
+                      </td>
+                    )}
+
+                    {/* Step 3. Dispatch */}
+                    {isColVisible('actualDispatchDate') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-emerald-50/20">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.actualDispatchDate)}
+                          onChange={(e) => handleDateChange(row, 'actualDispatchDate', e.target.value)}
+                          className={dateInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('totalDispatchedQty') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-emerald-50/20">
+                        <input
+                          type="text"
+                          value={m.totalDispatchedQty}
+                          onChange={(e) => onUpdateField(row.tnaKey, row.altKey, 'totalDispatchedQty', e.target.value)}
+                          placeholder="0"
+                          title="Live synced with Order Automation Dispatch Qty (Col Y) & Merc Meetings Disp (Y)"
+                          className={textInputClass}
+                        />
+                      </td>
+                    )}
+
+                    {/* Step 4. Balance Fabric */}
+                    {isColVisible('pendingQty') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-purple-50/20">
+                        <input
+                          type="text"
+                          value={m.pendingQty}
+                          onChange={(e) => onUpdateField(row.tnaKey, row.altKey, 'pendingQty', e.target.value)}
+                          placeholder={
+                            row.automationBalanceQty !== undefined
+                              ? String(row.automationBalanceQty)
+                              : String(row.qty || 0)
+                          }
+                          title="Live synced with Order Automation Balance Qty (Col Z = Total Qty - Dispatch Qty)"
+                          className={textInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('committedBalanceDate') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-purple-50/20">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.committedBalanceDate)}
+                          onChange={(e) => handleDateChange(row, 'committedBalanceDate', e.target.value)}
+                          className={dateInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('actualBalanceDispatchDate') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-purple-50/20">
+                        <input
+                          type="date"
+                          value={toHtmlDateInputValue(m.actualBalanceDispatchDate)}
+                          onChange={(e) => handleDateChange(row, 'actualBalanceDispatchDate', e.target.value)}
+                          className={dateInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('balanceDispatchQty') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-purple-50/20">
+                        <input
+                          type="text"
+                          value={m.balanceDispatchQty}
+                          onChange={(e) => onUpdateField(row.tnaKey, row.altKey, 'balanceDispatchQty', e.target.value)}
+                          placeholder="0"
+                          className={textInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('orderRemarks') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-200 bg-purple-50/20">
+                        <input
+                          type="text"
+                          value={m.orderRemarks}
+                          onChange={(e) => onUpdateField(row.tnaKey, row.altKey, 'orderRemarks', e.target.value)}
+                          placeholder="Remarks..."
+                          className={textInputClass}
+                        />
+                      </td>
+                    )}
+                    {isColVisible('balanceDelayDays') && (
+                      <td className="px-1 py-0.5 text-left border-r border-slate-300 bg-purple-50/40">
+                        {renderDelayBadge(
+                          row.balanceDelayDays,
+                          row.balanceDelayDays !== null
+                            ? `Committed Balance → Actual Dispatch: ${formatTnaDelayDays(row.balanceDelayDays)}`
+                            : undefined
+                        )}
+                      </td>
+                    )}
+
+                    {/* Meeting Update (Synced 2-way with Merc Meetings + Firebase) */}
+                    {isColVisible('meetingUpdate') && (
+                      <td className="px-1 py-0.5 text-left bg-cyan-50/25">
+                        {(() => {
+                          const mercRow = meetingRowByTnaKey[row.tnaKey];
+                          if (!mercRow) return <span className="text-slate-300 text-[10px]">—</span>;
+                          const meetHist = mercRow.meetingUpdateHistory || [];
+                          const latestMeet = meetHist.length > 0 ? meetHist[meetHist.length - 1] : null;
+                          const draftVal = meetingDrafts[row.tnaKey] ?? mercRow.meetingUpdate;
+                          return (
+                            <div>
+                              <div className="flex items-center gap-0.5">
+                                <input
+                                  type="text"
+                                  value={draftVal}
+                                  onChange={(e) =>
+                                    setMeetingDrafts(prev => ({ ...prev, [row.tnaKey]: e.target.value }))
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                                  }}
+                                  onBlur={() => {
+                                    const nextText = (meetingDrafts[row.tnaKey] ?? mercRow.meetingUpdate).trim();
+                                    if (nextText !== mercRow.meetingUpdate.trim()) {
+                                      onUpdateMeetingInline(mercRow, nextText, editorName.trim() || 'User');
+                                    }
+                                    setMeetingDrafts(prev => {
+                                      const copy = { ...prev };
+                                      delete copy[row.tnaKey];
+                                      return copy;
+                                    });
+                                  }}
+                                  placeholder="Meeting update..."
+                                  title={
+                                    latestMeet
+                                      ? `Last by ${latestMeet.editorName} (${latestMeet.timestamp}) — Click + for all ${meetHist.length} updates`
+                                      : mercRow.meetingUpdate || 'Type Meeting Update or click + for history'
+                                  }
+                                  className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] bg-white border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-cyan-500 text-slate-900 placeholder-slate-400"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setMeetingCardTnaKey(row.tnaKey);
+                                    setMeetingNewText('');
+                                    setMeetingNewDate(new Date().toISOString().slice(0, 10));
+                                    setEditingMeetingEntryId(null);
+                                  }}
+                                  className={`shrink-0 h-5 min-w-[20px] px-1 rounded border text-[9.5px] font-extrabold inline-flex items-center justify-center cursor-pointer transition-colors ${
+                                    meetHist.length > 0
+                                      ? 'bg-cyan-700 text-white border-cyan-800 hover:bg-cyan-800'
+                                      : 'bg-cyan-100 text-cyan-900 border-cyan-300 hover:bg-cyan-200'
+                                  }`}
+                                  title="Add / Edit Meeting Updates & View Full Log"
+                                >
+                                  {meetHist.length > 0 ? `+${meetHist.length}` : '+'}
+                                </button>
                               </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </td>
+                              {latestMeet && (
+                                <div className="text-[8.5px] text-slate-500 truncate mt-0.5 font-mono tabular-nums max-w-[190px]">
+                                  {latestMeet.editorName} · {latestMeet.timestamp}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </td>
+                    )}
                   </tr>
                 );
               })
@@ -2000,6 +2215,146 @@ export const TNAView: React.FC<TNAViewProps> = ({
           </button>
         </div>
       </div>
+      {/* Column Visibility Manager Modal (Hide / Unhide TNA Columns) */}
+      {showColManager && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3"
+          onClick={() => setShowColManager(false)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Columns className="w-4 h-4 text-teal-400 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold leading-tight truncate">
+                    TNA Columns — Hide / Unhide
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    {visibleColumns.length} visible · {hiddenColCount} hidden (saved automatically)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowColManager(false)}
+                className="p-1 rounded-md text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Search & Quick Actions */}
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={colManagerSearch}
+                  onChange={(e) => setColManagerSearch(e.target.value)}
+                  placeholder="Search column name..."
+                  className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-teal-500 text-slate-800"
+                />
+                {colManagerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setColManagerSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleShowAllColumns}
+                disabled={hiddenColCount === 0}
+                className="px-2.5 py-1.5 text-xs font-semibold rounded-md border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 disabled:opacity-45 cursor-pointer"
+              >
+                Show All ({TNA_COLUMNS.length})
+              </button>
+            </div>
+
+            {/* Grouped Column Checkboxes */}
+            <div className="p-4 overflow-y-auto space-y-4 flex-1">
+              {TNA_GROUP_META.map(group => {
+                const q = colManagerSearch.trim().toLowerCase();
+                const groupCols = TNA_COLUMNS.filter(
+                  c => c.group === group.id && (!q || c.label.toLowerCase().includes(q) || group.label.toLowerCase().includes(q))
+                );
+                if (groupCols.length === 0) return null;
+
+                const allGroupCols = TNA_COLUMNS.filter(c => c.group === group.id);
+                const visibleInGroup = allGroupCols.filter(c => !hiddenCols[c.key]).length;
+                const allShown = visibleInGroup === allGroupCols.length;
+
+                return (
+                  <div key={group.id} className="border border-slate-200 rounded-lg overflow-hidden">
+                    <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${group.badgeCls}`}>
+                          {group.label}
+                        </span>
+                        <span className="text-[11px] font-semibold text-slate-600">
+                          {visibleInGroup}/{allGroupCols.length} visible
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleGroupColumns(group.id, !allShown)}
+                        className="text-[11px] font-semibold text-teal-700 hover:text-teal-900 cursor-pointer"
+                      >
+                        {allShown ? 'Hide Section' : 'Show Section'}
+                      </button>
+                    </div>
+                    <div className="p-2.5 grid grid-cols-2 sm:grid-cols-3 gap-1.5 bg-white">
+                      {groupCols.map(col => {
+                        const checked = !hiddenCols[col.key];
+                        return (
+                          <label
+                            key={col.key}
+                            className={`flex items-center gap-2 px-2 py-1.5 rounded-md border text-xs cursor-pointer transition-colors select-none ${
+                              checked
+                                ? 'bg-teal-50/60 border-teal-200 text-slate-800 hover:bg-teal-50'
+                                : 'bg-slate-50 border-slate-200 text-slate-400 hover:bg-slate-100 line-through'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => handleToggleColumn(col.key)}
+                              className="w-3.5 h-3.5 accent-teal-600 rounded cursor-pointer shrink-0"
+                            />
+                            <span className="truncate font-medium" title={col.label}>
+                              {col.label}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Footer */}
+            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowColManager(false)}
+                className="px-4 py-1.5 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-md cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
